@@ -1,0 +1,412 @@
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+
+vi.mock('server-only', () => ({}));
+
+type Mod = typeof import('@/lib/search/internships');
+let m: Mod;
+
+beforeAll(async () => {
+  m = await import('@/lib/search/internships');
+});
+
+function listing(
+  overrides: Partial<import('@/lib/search/internships').InternshipSearchResult>,
+): import('@/lib/search/internships').InternshipSearchResult {
+  return {
+    id: overrides.id ?? `id-${Math.random()}`,
+    title: 'Software Engineering Intern',
+    company: 'Acme',
+    location: 'Austin, TX',
+    applyUrl: 'https://boards.greenhouse.io/acme/jobs/123',
+    postedAt: new Date().toISOString(),
+    source: 'Greenhouse',
+    ...overrides,
+  };
+}
+
+describe('role intent and query expansion', () => {
+  it('does not turn mechanical engineering into software engineering', () => {
+    const terms = m.roleMatchTermsFor('mechanical engineering');
+    expect(terms).toContain('mechanical engineering');
+    expect(terms).not.toContain('engineer');
+    expect(terms).not.toContain('software engineer');
+    const queries = m.__testing.generalQueryVariants('mechanical engineering');
+    expect(queries.some((q) => /software|sde/.test(q))).toBe(false);
+    expect(
+      m.roleRelevanceForResult(
+        listing({ title: 'Software Engineering Intern' }),
+        'mechanical engineering',
+      ),
+    ).toBeNull();
+    expect(
+      m.roleRelevanceForResult(
+        listing({ title: 'Mechanical Engineering Intern' }),
+        'mechanical engineering',
+      ),
+    ).toBe('title');
+  });
+
+  it('keeps unknown engineering disciplines as a phrase instead of matching every engineer', () => {
+    const terms = m.roleMatchTermsFor('nuclear engineering internship');
+    expect(terms).toContain('nuclear engineering');
+    expect(terms).not.toContain('engineering');
+    expect(
+      m.roleRelevanceForResult(
+        listing({ title: 'Software Engineer Intern' }),
+        'nuclear engineering',
+      ),
+    ).toBeNull();
+  });
+
+  it('keeps both fields for "product management or data science"', () => {
+    const queries = m.__testing
+      .generalQueryVariants('product management or data science')
+      .slice(0, 2);
+    expect(queries).toEqual(['product management internship', 'data science internship']);
+    expect(
+      m.roleRelevanceForResult(
+        listing({ title: 'Data Science Intern' }),
+        'product management or data science',
+      ),
+    ).toBe('title');
+    expect(
+      m.roleRelevanceForResult(
+        listing({ title: 'Product Manager Intern' }),
+        'product management or data science',
+      ),
+    ).toBe('title');
+    expect(
+      m.roleRelevanceForResult(
+        listing({ title: 'Product Designer Intern' }),
+        'product management or data science',
+      ),
+    ).toBeNull();
+  });
+
+  it('treats a bare "product" search as product management', () => {
+    expect(m.recognizedRoleFields('product internship')).toEqual(['product management']);
+    expect(m.recognizedRoleFields('product design')).toEqual(['product design']);
+  });
+
+  it('supports abbreviations, hyphenation and spacing variants', () => {
+    for (const [query, title] of [
+      ['SWE', 'Software Engineer Intern'],
+      ['SDE', 'Software Development Engineer Intern'],
+      ['front-end', 'Front End Developer Intern'],
+      ['front end', 'Frontend Engineering Intern'],
+      ['frontend', 'Front-End Engineer Intern'],
+      ['back-end', 'Backend Engineer Intern'],
+      ['full stack', 'Full-Stack Developer Intern'],
+      ['BI', 'Business Intelligence Intern'],
+      ['UX', 'UX/UI Design Intern'],
+      ['APM', 'Associate Product Manager Intern'],
+      ['ML', 'Machine Learning Intern'],
+      ['AI', 'AI Research Intern'],
+      ['data analysts', 'Data Analyst Intern'],
+    ] as const) {
+      expect(m.roleRelevanceForResult(listing({ title }), query), `${query} -> ${title}`).toBe(
+        'title',
+      );
+    }
+  });
+
+  it('never matches abbreviations inside unrelated words or the employer name', () => {
+    expect(
+      m.roleRelevanceForResult(
+        listing({ title: 'Sweden Office Intern', location: 'Stockholm' }),
+        'swe',
+      ),
+    ).toBeNull();
+    expect(
+      m.roleRelevanceForResult(listing({ title: 'Taxidermy Intern' }), 'accounting'),
+    ).toBeNull();
+    expect(
+      m.roleRelevanceForResult(
+        listing({ title: 'Sales Intern', company: 'Data Science Inc' }),
+        'data science',
+      ),
+    ).toBeNull();
+  });
+
+  it('does not infer relevance from an incidental description phrase on a specific title', () => {
+    expect(
+      m.roleRelevanceForResult(
+        listing({
+          title: 'Marketing Intern',
+          description: 'Work alongside our software engineering team on launches.',
+        }),
+        'software engineering',
+      ),
+    ).toBeNull();
+    expect(
+      m.roleRelevanceForResult(
+        listing({
+          title: 'Summer 2027 Technology Intern',
+          description: 'Build features as part of our software development team.',
+        }),
+        'software engineering',
+      ),
+    ).toBe('related');
+  });
+});
+
+describe('spelling correction and natural-language queries', () => {
+  it('corrects common misspellings and reports the change', () => {
+    const interpretation = m.interpretSearchQuery('sofware enginering');
+    expect(interpretation.roleQuery).toBe('software engineering');
+    expect(interpretation.corrections).toEqual([
+      { from: 'sofware', to: 'software' },
+      { from: 'enginering', to: 'engineering' },
+    ]);
+    expect(m.interpretSearchQuery('machine lerning').roleQuery).toBe('machine learning');
+  });
+
+  it('does not "correct" valid words or plurals', () => {
+    for (const query of [
+      'product managers',
+      'data analysts',
+      'software engineers',
+      'research',
+      'marketing',
+    ]) {
+      expect(m.interpretSearchQuery(query).corrections, query).toEqual([]);
+    }
+  });
+
+  it('extracts location, modality, season and pay from natural language', () => {
+    const ny = m.interpretSearchQuery('Data science internship in New York, $5000+/month');
+    expect(ny.location).toBe('New York');
+    expect(ny.roleQuery).toBe('Data science internship');
+    expect(ny.ignored[0]).toMatch(/\$5000\+\/month/);
+    const remote = m.interpretSearchQuery('Remote frontend internship in React');
+    expect(remote.modality).toBe('remote');
+    expect(remote.location).toBeNull();
+    expect(remote.roleQuery).toBe('frontend internship in React');
+    const summer = m.interpretSearchQuery('summer 2027 swe internship in Austin, TX');
+    expect(summer.season).toBe('summer');
+    expect(summer.location).toBe('Austin, TX');
+  });
+});
+
+describe('U.S. location policy', () => {
+  const us = (location: string) => m.matchesSearchLocationPolicy(location, {}, undefined);
+  it('keeps explicit U.S., multi-location with a U.S. option, and unknown locations', () => {
+    for (const location of [
+      'Austin, TX',
+      'NYC',
+      'SF',
+      'Remote in USA',
+      'Remote (United States)',
+      'See posting',
+      '6 Locations',
+      'Remote',
+      'Indianapolis, IN',
+      'Fort Wayne, IN',
+      'Denver, CO',
+      'CA - San Francisco',
+      'Paris, TX',
+      'Albuquerque, New Mexico',
+      'Bellevue, Washington; Mountain View, California; Vancouver, Canada',
+      'New York, NY; London, UK',
+      'Cambridge',
+    ]) {
+      expect(us(location), location).toBe(true);
+    }
+  });
+
+  it('excludes listings explicitly limited to foreign countries, including restricted remote', () => {
+    for (const location of [
+      'Remote - Canada',
+      'Remote in India',
+      'Hybrid - Toronto, Canada',
+      'Poland, Warsaw; Poland, Remote',
+      'Canada, Toronto; Canada, Remote',
+      'Armenia, Yerevan; Armenia, Remote',
+      'Bengaluru, Karnataka, IND',
+      'Pune, IN',
+      'Vancouver, BC, CA',
+      'Toronto, ON',
+      'CA-Ontario-Toronto',
+      'London, England, GBR',
+      'London, UK',
+      'Horana, Western, LK',
+      'India, Multiple Locations, Multiple Locations; IN',
+      'Bogota, CO',
+      'Remote - EMEA',
+    ]) {
+      expect(us(location), location).toBe(false);
+    }
+  });
+
+  it('preserves intentional worldwide and foreign searches', () => {
+    expect(m.matchesSearchLocationPolicy('Remote - Canada', { includeNonUs: true }, 'remote')).toBe(
+      true,
+    );
+    expect(m.matchesSearchLocationPolicy('Toronto, ON', { location: 'Toronto' }, 'on-site')).toBe(
+      true,
+    );
+  });
+
+  it('uses location evidence for city/state filters, including shorthands and known cities', () => {
+    expect(m.matchesLocationFilter('NYC', 'New York')).toBe(true);
+    expect(m.matchesLocationFilter('SF', 'San Francisco')).toBe(true);
+    expect(m.matchesLocationFilter('Miami', 'Florida')).toBe(true);
+    expect(m.matchesLocationFilter('Baton Rouge, LA', 'Los Angeles')).toBe(false);
+    expect(m.matchesLocationFilter('See posting', 'Florida')).toBe(false);
+  });
+
+  it('does not take a web result location from the search filter', () => {
+    expect(m.locationFromListingTitle('Software Intern - Austin, TX | Acme')).toBe('Austin, TX');
+    expect(m.locationFromListingTitle('Software Engineering Intern')).toBeNull();
+  });
+});
+
+describe('listing quality', () => {
+  it('excludes senior/full-time roles that only mention internship experience', () => {
+    expect(
+      m.__testing.hasFullTimeCareerSignal(
+        listing({
+          title: 'Senior Software Engineer',
+          description: 'Internship experience a plus.',
+        }),
+      ),
+    ).toBe(true);
+    expect(m.__testing.hasFullTimeCareerSignal(listing({ title: 'Product Manager Intern' }))).toBe(
+      false,
+    );
+    expect(m.__testing.hasFullTimeCareerSignal(listing({ title: 'Staff Accountant Intern' }))).toBe(
+      false,
+    );
+  });
+
+  it('rejects search pages as application links', () => {
+    expect(
+      m.__testing.isActionablePosting(
+        listing({
+          applyUrl: 'https://www.google.com/search?q=software+intern',
+          source: 'Google Jobs',
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it('keeps Google Careers postings, which live on google.com', () => {
+    // Regression found by the offline replay: every google.com URL was treated as a search page.
+    expect(
+      m.__testing.isActionablePosting(
+        listing({
+          title: 'Software Engineering Intern, PhD, Summer 2027',
+          company: 'Google',
+          source: 'Company Site',
+          applyUrl:
+            'https://www.google.com/about/careers/applications/jobs/results/123456789-software-engineering-intern-phd-summer-2027',
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it('does not mark on-site jobs remote because a description mentions remote', () => {
+    expect(
+      m.__testing.inferModality('Software Intern Austin, TX', 'This role is not remote.'),
+    ).toBe('on-site');
+    expect(
+      m.__testing.inferModality('Software Intern Austin, TX', 'Remote collaboration tools.'),
+    ).toBe('on-site');
+    expect(m.__testing.inferModality('Software Intern', 'This is a fully remote internship.')).toBe(
+      'remote',
+    );
+    expect(m.__testing.inferModality('Software Intern - Remote')).toBe('remote');
+  });
+
+  it('dedupes aggregator copies but keeps distinct direct requisitions', () => {
+    const direct = listing({ id: 'a', applyUrl: 'https://boards.greenhouse.io/acme/jobs/1' });
+    const aggregator = listing({
+      id: 'b',
+      source: 'JSearch',
+      applyUrl: 'https://www.ziprecruiter.com/job/abc',
+      salaryMin: 30,
+      salaryMax: 40,
+      salaryPeriod: 'hour',
+    });
+    const otherReq = listing({ id: 'c', applyUrl: 'https://boards.greenhouse.io/acme/jobs/2' });
+    const fallSeason = listing({
+      id: 'd',
+      title: 'Software Engineering Intern - Fall 2027',
+      applyUrl: 'https://boards.greenhouse.io/acme/jobs/3',
+    });
+    const deduped = m.__testing.dedupe([direct, aggregator, otherReq, fallSeason]);
+    expect(deduped).toHaveLength(3);
+    const merged = deduped.find((result) => result.id === 'a');
+    expect(merged?.applyUrl).toBe('https://boards.greenhouse.io/acme/jobs/1');
+    expect(merged?.sources).toEqual(['Greenhouse', 'JSearch']);
+    expect(merged?.salaryPeriod).toBe('hour');
+  });
+
+  it('maps JSearch salaries only with a stated period and spells out ambiguous country codes', () => {
+    const mapped = m.mapJSearchJob({
+      job_title: 'Data Analyst Intern',
+      employer_name: 'Acme',
+      job_apply_link: 'https://jobs.lever.co/acme/1',
+      job_city: 'Pune',
+      job_state: 'MH',
+      job_country: 'IN',
+      job_min_salary: 20,
+      job_max_salary: 25,
+    });
+    expect(mapped?.location).toBe('Pune, MH, India');
+    expect(mapped?.salaryMin).toBeUndefined();
+  });
+});
+
+describe('defects found by the offline replay of production results', () => {
+  const rel = (title: string, query: string) => m.roleRelevanceForResult(listing({ title }), query);
+
+  it('matches common real-world title variants', () => {
+    expect(rel('2027 Software Dev Engineer Internship, AWS EC2', 'software engineering')).toBe(
+      'title',
+    );
+    expect(rel('Silicon Engineering Intern, PhD, Summer 2027', 'electrical engineering')).toBe(
+      'title',
+    );
+    expect(
+      rel('NVIDIA 2027 Internships: Hardware Physical Design / VLSI', 'electrical engineering'),
+    ).toBe('title');
+    expect(
+      rel(
+        "2027 Applied Science Internship - United States - Master's Student Science Recruiting",
+        'machine learning',
+      ),
+    ).toBe('title');
+    expect(rel('Internal Audit Intern (Summer 2027)', 'finance')).toBe('title');
+    expect(rel('Business Controller Intern', 'accounting')).toBe('title');
+  });
+
+  it('does not treat every title containing "product" as product management', () => {
+    expect(
+      rel(
+        'Software Engineer, Internship - Connectivity Platform and Product',
+        'product management',
+      ),
+    ).toBeNull();
+    expect(
+      rel('Product Regulatory and Privacy Intern (Summer 2027)', 'product management'),
+    ).toBeNull();
+    expect(rel('Product Intern', 'product management')).toBe('title');
+    expect(rel('Product Analyst Intern', 'product management')).toBe('title');
+    expect(rel('Associate Product Manager Intern', 'product management')).toBe('title');
+  });
+
+  it('recognises foreign cities and ISO-3 codes seen without a country', () => {
+    for (const location of [
+      'Bucharest',
+      'Basel',
+      'Istanbul, TUR',
+      'Dubai, ARE',
+      'Luxembourg, LUX',
+      'Belgrade',
+    ]) {
+      expect(m.classifyLocation(location), location).toBe('foreign');
+    }
+    expect(m.classifyLocation('Austin, Texas, USA')).toBe('us');
+  });
+});

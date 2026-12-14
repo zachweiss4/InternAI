@@ -14,6 +14,7 @@ import {
   SavedInternshipListResponse,
   type SavedInternshipResponseType,
 } from '@/lib/contracts/saved';
+import { formatSalary } from '@/lib/search/salary';
 
 function ModalityBadge({ modality }: { modality?: JobDataType['modality'] }) {
   if (!modality) return null;
@@ -36,15 +37,6 @@ function ModalityBadge({ modality }: { modality?: JobDataType['modality'] }) {
   );
 }
 
-function formatSalary(min?: number, max?: number): string | null {
-  if (!min && !max) return null;
-  const fmt = (n: number) =>
-    n >= 1000 ? `$${(n / 1000).toFixed(n % 1000 === 0 ? 0 : 1)}k` : `$${n}`;
-  if (min && max) return `${fmt(min)}-${fmt(max)}/mo`;
-  if (min) return `${fmt(min)}+/mo`;
-  return max ? `Up to ${fmt(max)}/mo` : null;
-}
-
 function SavedCard({
   saved,
   isApplied,
@@ -56,7 +48,8 @@ function SavedCard({
 }) {
   const [unsaving, setUnsaving] = useState(false);
   const jobData = saved.jobData as JobDataType;
-  const salary = formatSalary(jobData.salaryMin, jobData.salaryMax);
+  // Older saved jobs have no pay period; they are shown without a guessed "/mo".
+  const salary = formatSalary(jobData.salaryMin, jobData.salaryMax, jobData.salaryPeriod);
 
   async function handleUnsave() {
     setUnsaving(true);

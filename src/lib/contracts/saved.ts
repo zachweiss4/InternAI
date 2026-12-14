@@ -7,6 +7,7 @@ export const JobDataSchema = z.object({
   applyUrl: z.string().url(),
   salaryMin: z.number().optional(),
   salaryMax: z.number().optional(),
+  salaryPeriod: z.enum(['hour', 'week', 'month', 'year']).optional(),
   modality: z.enum(['remote', 'hybrid', 'on-site']).optional(),
   description: z.string().optional(),
   matchScore: z.number().optional(),

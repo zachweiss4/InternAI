@@ -24,6 +24,7 @@ export const InternshipResultSchema = z.object({
   location: z.string(),
   salaryMin: z.number().optional(),
   salaryMax: z.number().optional(),
+  salaryPeriod: z.enum(['hour', 'week', 'month', 'year']).optional(),
   modality: z.enum(['remote', 'hybrid', 'on-site']).optional(),
   applyUrl: z.string().url(),
   postedAt: z.string().nullable(),
@@ -32,12 +33,70 @@ export const InternshipResultSchema = z.object({
   fitReasons: z.array(z.string()).optional(),
   description: z.string().optional(),
   source: z.string().optional(),
+  sources: z.array(z.string()).optional(),
+  relevance: z.enum(['title', 'related']).optional(),
+  terms: z.array(z.string()).optional(),
+});
+
+export const SearchOutcomeSchema = z.enum([
+  'results',
+  'no_matches',
+  'partial',
+  'all_failed',
+  'timeout',
+]);
+
+export const SourceDiagnosticSchema = z.object({
+  source: z.string(),
+  status: z.enum([
+    'ok',
+    'partial',
+    'empty',
+    'error',
+    'timeout',
+    'auth',
+    'quota',
+    'not_configured',
+    'skipped',
+  ]),
+  results: z.number(),
+  requests: z.number(),
+  failedRequests: z.number(),
+  durationMs: z.number(),
+  bestEffort: z.boolean().optional(),
+});
+
+export const SearchDiagnosticsSchema = z.object({
+  outcome: SearchOutcomeSchema,
+  durationMs: z.number(),
+  sources: z.array(SourceDiagnosticSchema),
+  failedSources: z.array(z.string()),
+  unconfiguredSources: z.array(z.string()),
+});
+
+export const QueryInterpretationSchema = z.object({
+  original: z.string(),
+  roleQuery: z.string(),
+  corrections: z.array(z.object({ from: z.string(), to: z.string() })),
+  location: z.string().nullable(),
+  season: z.enum(['summer', 'fall']).nullable(),
+  modality: z.enum(['remote', 'hybrid', 'on-site']).nullable(),
+  fields: z.array(z.string()),
+  ignored: z.array(z.string()),
 });
 
 export const SearchResponseSchema = z.object({
   results: z.array(InternshipResultSchema),
   filters: SearchFiltersSchema,
   total: z.number(),
+  diagnostics: SearchDiagnosticsSchema.optional(),
+  interpretation: QueryInterpretationSchema.optional(),
+});
+
+/** Body of a 503/504 when no source could be searched (not a "no matches" answer). */
+export const SearchUnavailableResponseSchema = z.object({
+  error: z.enum(['sources_unavailable', 'search_timeout']),
+  diagnostics: SearchDiagnosticsSchema,
 });
 
 export const PaywallResponseSchema = z.object({
@@ -49,3 +108,5 @@ export type SearchFilters = z.infer<typeof SearchFiltersSchema>;
 export type InternshipResult = z.infer<typeof InternshipResultSchema>;
 export type SearchResponse = z.infer<typeof SearchResponseSchema>;
 export type PaywallResponse = z.infer<typeof PaywallResponseSchema>;
+export type SearchDiagnostics = z.infer<typeof SearchDiagnosticsSchema>;
+export type QueryInterpretation = z.infer<typeof QueryInterpretationSchema>;

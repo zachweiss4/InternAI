@@ -7,6 +7,8 @@
 // renderEmail() auto-escapes its heading/body/cta/footer, so pass RAW values (don't escapeHtml() them
 // first - that double-escapes). escapeHtml() is only for when you hand-build an html string yourself.
 
+import { formatSalary, type SalaryPeriod } from '@/lib/search/salary';
+
 /** Subject + rendered bodies - spread into sendEmail({ to, ... }). */
 export interface EmailContent {
   subject: string;
@@ -111,6 +113,7 @@ export function jobAlertEmail(input: {
     applyUrl: string;
     salaryMin?: number;
     salaryMax?: number;
+    salaryPeriod?: SalaryPeriod;
   }>;
   searchUrl: string;
 }): EmailContent {
@@ -135,10 +138,8 @@ export function jobAlertEmail(input: {
 
   const jobItems = jobs
     .map((j) => {
-      const salary =
-        j.salaryMin && j.salaryMax
-          ? ` · $${j.salaryMin.toLocaleString()}-$${j.salaryMax.toLocaleString()}`
-          : '';
+      const pay = formatSalary(j.salaryMin, j.salaryMax, j.salaryPeriod);
+      const salary = pay ? ` · ${escapeHtml(pay)}` : '';
       return `<li style="margin-bottom:14px;"><a href="${escapeHtml(j.applyUrl)}" style="color:#111111;font-weight:600;text-decoration:underline;">${escapeHtml(j.title)}</a><br><span style="color:#555555;font-size:14px;">${escapeHtml(j.company)} · ${escapeHtml(j.location)}${salary}</span></li>`;
     })
     .join('');
@@ -158,10 +159,10 @@ export function jobAlertEmail(input: {
     body: [
       `Hi ${name},`,
       `Here are new ${seasonLabel} internships from ${companyLabel} or matching ${fieldLabel} in ${locationLabel}:`,
-      ...jobs.map(
-        (j) =>
-          `- ${j.title} at ${j.company} (${j.location})${j.salaryMin && j.salaryMax ? ` · $${j.salaryMin.toLocaleString()}-$${j.salaryMax.toLocaleString()}` : ''}: ${j.applyUrl}`,
-      ),
+      ...jobs.map((j) => {
+        const pay = formatSalary(j.salaryMin, j.salaryMax, j.salaryPeriod);
+        return `- ${j.title} at ${j.company} (${j.location})${pay ? ` · ${pay}` : ''}: ${j.applyUrl}`;
+      }),
     ],
     cta: { label: 'Search more internships →', url: searchUrl },
     footer: 'You received this because you have a job alert set up on InternAI.',

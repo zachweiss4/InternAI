@@ -3,7 +3,7 @@
 import { motion, useReducedMotion } from 'framer-motion';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -22,8 +22,47 @@ import { Switch } from '@/components/ui/switch';
 import { apiFetch } from '@/lib/api-client';
 import { ApplicationResponse, ApplicationsListResponse } from '@/lib/contracts/applications';
 import { SavedInternshipListResponse } from '@/lib/contracts/saved';
-import { type InternshipResult, SearchResponseSchema } from '@/lib/contracts/search';
+import {
+  type InternshipResult,
+  type QueryInterpretation,
+  type SearchDiagnostics,
+  SearchResponseSchema,
+  SearchUnavailableResponseSchema,
+} from '@/lib/contracts/search';
 import { formatPostingAge, postingDateTimestamp } from '@/lib/search/result-normalization';
+import { formatSalary } from '@/lib/search/salary';
+
+/** Client-side ceiling; the server answers within ~30s (20s provider budget + boost). */
+const CLIENT_SEARCH_TIMEOUT_MS = 45_000;
+
+type SearchFailure =
+  | { kind: 'all_failed'; diagnostics: SearchDiagnostics }
+  | { kind: 'timeout'; diagnostics?: SearchDiagnostics }
+  | { kind: 'error' };
+
+const UNVERIFIED_LOCATIONS = new Set(['', 'see posting', 'unknown', 'not specified', 'n/a']);
+
+function displayLocation(location: string): { text: string; unverified: boolean } {
+  const unverified = UNVERIFIED_LOCATIONS.has(location.trim().toLowerCase());
+  return { text: unverified ? 'Location not listed — check posting' : location, unverified };
+}
+
+function describeFailedSources(diagnostics?: SearchDiagnostics): string {
+  if (!diagnostics) return '';
+  const failed = diagnostics.sources.filter(
+    (source) => !source.bestEffort && ['error', 'timeout', 'auth', 'quota'].includes(source.status),
+  );
+  if (failed.length === 0) return '';
+  const label = (status: string) =>
+    status === 'timeout'
+      ? 'timed out'
+      : status === 'auth'
+        ? 'rejected our credentials'
+        : status === 'quota'
+          ? 'hit its usage limit'
+          : 'failed';
+  return failed.map((source) => `${source.source} (${label(source.status)})`).join(', ');
+}
 
 type PaywallReason = 'unauthenticated' | 'quota_exceeded' | null;
 
@@ -212,15 +251,6 @@ function ScoreBadge({ score }: { score: number }) {
   );
 }
 
-function formatSalary(min?: number, max?: number): string | null {
-  if (!min && !max) return null;
-  const fmt = (n: number) =>
-    n >= 1000 ? `$${(n / 1000).toFixed(n % 1000 === 0 ? 0 : 1)}k` : `$${n}`;
-  if (min && max) return `${fmt(min)}-${fmt(max)}/mo`;
-  if (min) return `${fmt(min)}+/mo`;
-  return max ? `Up to ${fmt(max)}/mo` : null;
-}
-
 function ResultCard({
   result,
   isApplied,
@@ -238,8 +268,13 @@ function ResultCard({
 }) {
   const [applying, setApplying] = useState(false);
   const [saving, setSaving] = useState(false);
-  const salary = formatSalary(result.salaryMin, result.salaryMax);
+  // Salary is labelled with the provider's pay period; it was previously always "/mo",
+  // which mislabelled annual (Adzuna, TheirStack) and hourly amounts.
+  const salary = formatSalary(result.salaryMin, result.salaryMax, result.salaryPeriod);
   const posted = formatPostingAge(result.postedAt);
+  const location = displayLocation(result.location);
+  const sourceLabel =
+    result.sources && result.sources.length > 1 ? result.sources.join(' + ') : result.source;
 
   async function handleApply() {
     setApplying(true);
@@ -298,7 +333,7 @@ function ResultCard({
                 clipRule="evenodd"
               />
             </svg>
-            {result.location}
+            <span className={location.unverified ? 'italic' : undefined}>{location.text}</span>
           </span>
           <ModalityBadge modality={result.modality} />
           {salary && (
@@ -318,13 +353,22 @@ function ResultCard({
             </Badge>
           )}
           <span className="text-xs text-[var(--editorial-muted)]">{posted}</span>
-          {result.source && (
+          {sourceLabel && (
             <Badge
               variant="outline"
               className="border-[var(--editorial-line)] bg-[var(--editorial-paper)]/70 text-xs font-medium text-[var(--editorial-ink)]"
+              title="Where this listing was found"
             >
-              {result.source}
+              {sourceLabel}
             </Badge>
+          )}
+          {result.relevance === 'related' && (
+            <span
+              className="text-xs text-[var(--editorial-muted)]"
+              title="The title is general; the listing's description or team matches your search"
+            >
+              Related role
+            </span>
           )}
         </div>
         {result.description && (
@@ -459,6 +503,22 @@ export function SearchIsland() {
     includeNonUs: false,
   });
   const [paywallReason, setPaywallReason] = useState<PaywallReason>(null);
+  const [failure, setFailure] = useState<SearchFailure | null>(null);
+  const [diagnostics, setDiagnostics] = useState<SearchDiagnostics | null>(null);
+  const [interpretation, setInterpretation] = useState<QueryInterpretation | null>(null);
+  const lastSearchRef = useRef<Parameters<typeof handleSearch>[0] | null>(null);
+  // Only the newest search may update state; older responses are ignored and aborted.
+  const searchSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  // URL-driven auto-search runs once per distinct URL query, never in a loop.
+  const autoSearchKeyRef = useRef<string | null>(null);
+
+  useEffect(
+    () => () => {
+      abortRef.current?.abort();
+    },
+    [],
+  );
   const [appliedJobIds, setAppliedJobIds] = useState<Set<string>>(new Set());
   const [savedJobIds, setSavedJobIds] = useState<Set<string>>(new Set());
   const [savedIdByJobId, setSavedIdByJobId] = useState<Map<string, string>>(new Map());
@@ -519,6 +579,15 @@ export function SearchIsland() {
       if (!searchQuery && !companyFilter) return;
       const seasonFilter = filters.season ?? season;
       const profileMatchFilter = filters.profileMatch ?? profileMatch;
+      lastSearchRef.current = filters;
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const seq = ++searchSeqRef.current;
+      const timeout = setTimeout(
+        () => controller.abort(new DOMException('Search timed out', 'TimeoutError')),
+        CLIENT_SEARCH_TIMEOUT_MS,
+      );
       setLoading(true);
       setActiveQuery(
         roleFilter ||
@@ -533,6 +602,9 @@ export function SearchIsland() {
         includeNonUs,
       });
       setPaywallReason(null);
+      setFailure(null);
+      setDiagnostics(null);
+      setInterpretation(null);
       try {
         const params = new URLSearchParams({ q: searchQuery.trim() });
         if (locationFilter && !includeNonUs) params.set('location', locationFilter);
@@ -544,26 +616,52 @@ export function SearchIsland() {
         const data = await apiFetch(`/api/search?${params.toString()}`, {
           method: 'GET',
           schema: SearchResponseSchema,
-          signal: AbortSignal.timeout(45000),
+          signal: controller.signal,
         });
+        if (seq !== searchSeqRef.current) return;
         setResults(data.results);
         setTotal(data.total);
+        setDiagnostics(data.diagnostics ?? null);
+        setInterpretation(data.interpretation ?? null);
+        if (data.interpretation?.location && !locationFilter) {
+          setActiveFilters((current) => ({
+            ...current,
+            location: data.interpretation?.location ?? current.location,
+          }));
+        }
       } catch (err) {
+        if (seq !== searchSeqRef.current) return;
         const cause = (err instanceof Error ? err.cause : null) as Record<string, unknown> | null;
         const reason = cause?.paywallReason as PaywallReason | undefined;
+        const unavailable = SearchUnavailableResponseSchema.safeParse(cause);
+        const abortReason = controller.signal.reason as { name?: string } | undefined;
         if (reason === 'unauthenticated' || reason === 'quota_exceeded') {
           setPaywallReason(reason);
           setResults(null);
-        } else {
-          toast.error(
-            err instanceof Error && err.name === 'TimeoutError'
-              ? 'Search took too long. Please retry or narrow your search.'
-              : 'Search failed. Please try again.',
+        } else if (unavailable.success) {
+          setFailure(
+            unavailable.data.error === 'search_timeout'
+              ? { kind: 'timeout', diagnostics: unavailable.data.diagnostics }
+              : { kind: 'all_failed', diagnostics: unavailable.data.diagnostics },
           );
-          setResults([]);
+          setResults(null);
+        } else if (
+          abortReason?.name === 'TimeoutError' ||
+          (err instanceof Error && err.name === 'TimeoutError')
+        ) {
+          setFailure({ kind: 'timeout' });
+          setResults(null);
+        } else if (controller.signal.aborted) {
+          // Replaced by a newer search or the page unmounted: nothing to show.
+          return;
+        } else {
+          setFailure({ kind: 'error' });
+          setResults(null);
+          toast.error('Search failed. Please try again.');
         }
       } finally {
-        setLoading(false);
+        clearTimeout(timeout);
+        if (seq === searchSeqRef.current) setLoading(false);
       }
     },
     [company, location, profileMatch, query, role, season, sort],
@@ -571,22 +669,32 @@ export function SearchIsland() {
 
   useEffect(() => {
     const q = searchParams.get('q');
-    if (!q || results !== null || loading) return;
+    if (!q) return;
+    // Run once per distinct URL. Previously this re-fired whenever results were
+    // null, so a paywall (402) or failed response triggered an endless loop of
+    // repeat requests.
+    const key = searchParams.toString();
+    if (autoSearchKeyRef.current === key) return;
+    autoSearchKeyRef.current = key;
     const seasonParam = searchParams.get('season');
     const nextSeason = seasonParam === 'summer' || seasonParam === 'fall' ? seasonParam : '';
     const nextProfileMatch = searchParams.get('profileMatch') === 'true';
+    const nextLocation = searchParams.get('location') ?? '';
+    const nextCompany = searchParams.get('company') ?? '';
     setQuery(q);
     setSeason(nextSeason);
     setProfileMatch(nextProfileMatch);
+    setLocation(nextLocation);
+    setCompany(nextCompany);
     handleSearch({
       query: q,
       role: '',
-      location: '',
-      company: '',
+      location: nextLocation,
+      company: nextCompany,
       season: nextSeason,
       profileMatch: nextProfileMatch,
     });
-  }, [searchParams, results, loading, handleSearch]);
+  }, [searchParams, handleSearch]);
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -797,7 +905,7 @@ export function SearchIsland() {
       )}
 
       {/* Example queries */}
-      {results === null && !paywallReason && !loading && (
+      {results === null && !paywallReason && !loading && !failure && (
         <div className="space-y-3">
           <p className="text-sm font-medium text-[var(--editorial-muted)]">Try an example:</p>
           <div className="flex flex-wrap gap-2">
@@ -832,6 +940,41 @@ export function SearchIsland() {
         </div>
       )}
 
+      {/* Search could not be completed (distinct from "no matching internships") */}
+      {!loading && failure && (
+        <div
+          role="alert"
+          className="rounded-xl border border-[var(--editorial-coral)]/45 bg-[var(--editorial-coral-soft)]/35 p-6 text-[var(--editorial-ink)]"
+        >
+          <p className="font-semibold">
+            {failure.kind === 'timeout'
+              ? 'The search took too long to finish.'
+              : failure.kind === 'all_failed'
+                ? "We couldn't reach any internship sources just now."
+                : 'Search failed.'}
+          </p>
+          <p className="mt-1 text-sm text-[var(--editorial-muted)]">
+            {failure.kind === 'error'
+              ? 'Something went wrong while searching. This is not a "no results" answer.'
+              : failure.diagnostics
+                ? 'This is not a "no results" answer, and it did not use one of your free searches.'
+                : // Browser-side timeout: the server may still have finished, so make no quota claim.
+                  'This is not a "no results" answer. Please try again.'}
+            {'diagnostics' in failure && describeFailedSources(failure.diagnostics)
+              ? ` Sources: ${describeFailedSources(failure.diagnostics)}.`
+              : ''}
+          </p>
+          <Button
+            type="button"
+            size="sm"
+            className="mt-4"
+            onClick={() => handleSearch(lastSearchRef.current ?? {})}
+          >
+            Try again
+          </Button>
+        </div>
+      )}
+
       {/* Results */}
       {!loading && results !== null && (
         <div className="space-y-4">
@@ -849,13 +992,58 @@ export function SearchIsland() {
             </p>
           </div>
 
+          {interpretation &&
+            (interpretation.corrections.length > 0 || interpretation.ignored.length > 0) && (
+              <p className="text-sm text-[var(--editorial-muted)]">
+                {interpretation.corrections.length > 0 && (
+                  <>
+                    Searched for{' '}
+                    <span className="font-medium text-[var(--editorial-ink)]">
+                      &ldquo;{interpretation.roleQuery}&rdquo;
+                    </span>{' '}
+                    (corrected{' '}
+                    {interpretation.corrections
+                      .map((change) => `“${change.from}” → “${change.to}”`)
+                      .join(', ')}
+                    ).{' '}
+                  </>
+                )}
+                {interpretation.ignored.length > 0 && (
+                  <>Not filtered: {interpretation.ignored.join('; ')}.</>
+                )}
+              </p>
+            )}
+
+          {diagnostics?.outcome === 'partial' && describeFailedSources(diagnostics) && (
+            <div
+              aria-live="polite"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--editorial-coral)]/40 bg-[var(--editorial-coral-soft)]/30 px-4 py-3 text-sm text-[var(--editorial-ink)]"
+            >
+              <span>
+                Some sources didn&apos;t respond: {describeFailedSources(diagnostics)}. Results may
+                be incomplete.
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => handleSearch(lastSearchRef.current ?? {})}
+              >
+                Retry
+              </Button>
+            </div>
+          )}
+
           {sortedResults?.length === 0 ? (
             <div className="rounded-xl border border-dashed border-[var(--editorial-line)] bg-[var(--editorial-cream-deep)]/45 p-12 text-center">
               <p className="text-body text-[var(--editorial-muted)]">
-                No internships found for this query.
+                {diagnostics?.outcome === 'partial'
+                  ? 'No matching internships from the sources that responded.'
+                  : 'No matching internships found for this search.'}
               </p>
               <p className="mt-1 text-sm text-[var(--editorial-muted)]">
-                Try broadening your search or removing location filters.
+                Try broadening your search or removing location filters. Coverage is never
+                exhaustive, so checking employer career pages directly can still help.
               </p>
             </div>
           ) : (
@@ -898,6 +1086,7 @@ export function SearchIsland() {
                               applyUrl: result.applyUrl,
                               salaryMin: result.salaryMin,
                               salaryMax: result.salaryMax,
+                              salaryPeriod: result.salaryPeriod,
                               modality: result.modality,
                               description: result.description,
                               matchScore: result.matchScore,

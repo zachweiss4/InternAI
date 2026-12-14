@@ -1,0 +1,75 @@
+# CLAUDE-REVIEW-SUMMARY — InternAI search quality & reliability
+
+Author: Claude (Opus 5.5), 2026-12-14. Base commit `27d5894` (identical to the supplied ZIP apart from CLAUDE-HANDOFF.md). Full per-change detail, baseline measurements and rollback are in `CLAUDE-CHANGELOG.md`.
+
+## Production status (exact)
+**Not deployed.** The work is committed locally on `main` but could not be pushed: this session has no GitHub write access (`add_repo` returned "link your GitHub account"). internai.dev still serves 27d5894. A patch (`InternAI-claude-search.patch`, `git format-patch` against 27d5894) and a full source ZIP are provided alongside this file.
+
+## What improved (evidence)
+Offline replay of 497 real listings that production returned for 26 queries on 2026-12-14 (`pnpm eval:search`, report in `tests/eval/latest-report.md`). "Precision" = rubric-relevant / (relevant + irrelevant) among returned results; ambiguous items excluded.
+
+| Query | Prod n | Prod precision | Prod irrelevant | New n | New precision | New irrelevant | Dropped good | Pool relevant | New pool recall |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| software engineering | 113 | 62% | 28 | 52 | 100% | 0 | 1 | 58 | 86% |
+| swe | 73 | 73% | 17 | 50 | 100% | 0 | 0 | 58 | 86% |
+| sde | 68 | 72% | 16 | 46 | 100% | 0 | 0 | 58 | 86% |
+| front-end developer | 73 | 5% | 19 | 50 | 100% | 0 | 0 | 2 | 100% |
+| data analytics | 11 | 50% | 5 | 6 | 100% | 0 | 0 | 8 | 63% |
+| business intelligence | 11 | 50% | 5 | 6 | 100% | 0 | 0 | 8 | 63% |
+| data science | 28 | 64% | 5 | 22 | 100% | 0 | 0 | 11 | 100% |
+| machine learning | 38 | 79% | 7 | 29 | 100% | 0 | 0 | 60 | 100% |
+| ai | 164 | 27% | 108 | 43 | 100% | 0 | 0 | 60 | 100% |
+| product management | 24 | 62% | 8 | 15 | 100% | 0 | 0 | 14 | 93% |
+| apm | 21 | 72% | 5 | 15 | 100% | 0 | 0 | 14 | 93% |
+| mechanical engineering | 115 | 9% | 29 | 3 | 100% | 0 | 0 | 12 | 33% |
+| electrical engineering | 133 | 26% | 34 | 11 | 100% | 0 | 1 | 24 | 96% |
+| finance | 43 | 59% | 14 | 28 | 100% | 0 | 0 | 27 | 96% |
+| accounting | 43 | 31% | 18 | 8 | 100% | 0 | 0 | 11 | 100% |
+| marketing | 44 | 54% | 13 | 31 | 100% | 0 | 0 | 17 | 100% |
+| ux design | 18 | 80% | 3 | 14 | 100% | 0 | 0 | 17 | 100% |
+| cybersecurity | 7 | 67% | 1 | 4 | 100% | 0 | 0 | 8 | 100% |
+| product management or data science | 24 | 59% | 9 | 14 | 100% | 0 | 0 | 25 | 96% |
+| sofware enginering | 0 | n/a | 0 | 0 | n/a | 0 | 0 | 58 | 86% |
+| data science @ Florida | 0 | n/a | 0 | 0 | n/a | 0 | 0 | 0 | n/a |
+| software engineering @ Remote | 16 | 13% | 14 | 2 | 100% | 0 | 0 | 2 | 100% |
+| software engineering @ Texas | 1 | n/a | 0 | 0 | n/a | 0 | 0 | 2 | 50% |
+| software engineering @ New York | 22 | 100% | 0 | 14 | 100% | 0 | 0 | 14 | 100% |
+| internship | 241 | 71% | 55 | 162 | 100% | 0 | 0 | 245 | 100% |
+| software engineering (worldwide) | 147 | 95% | 5 | 99 | 100% | 0 | 1 | 130 | 93% |
+
+Across all queries production returned 578 rubric-relevant listings; the new code drops 3 of them (reviewed below).
+
+Reading the table honestly:
+- Precision rises everywhere, mostly by removing foreign-only and off-field results (e.g. mechanical: 115 results, ~9% relevant → 3 results, all relevant). Fewer results is the intended effect, but it also means smaller result counts for disciplines where the providers return few real matches.
+- 100% precision partly reflects that the rubric and the new matcher share vocabulary. The rubric is independent code (`tests/eval/rubric.ts`) but written by the same author; it is not human judgment. Rubric v1 had two bugs (state codes vs "DE-Berlin"/"QC, CA"; cross-field terms counted as relevant), fixed in v2 and documented in the rubric header.
+- Only 3 rubric-relevant production results are dropped across all queries, and they are the same listing: "Performance Engineering Intern, Platform Performance and Power" (NVIDIA) in the SWE, EE and worldwide-SWE searches. Its title names no field, so it is genuinely ambiguous; the rubric counted it via the word "platform".
+- Pool recall shows what the filter would keep if providers returned it. It does not measure retrieval: no network calls are made in the replay.
+- "sofware enginering" returned 0 in production; with correction the same filter keeps 86% of the SWE pool.
+
+Other verified behaviour:
+- Unit/regression suite 95/95; typecheck; production build; biome clean on changed files.
+- Headless Chrome against `next start` with controlled `/api/search` responses: success, partial (banner names the failed source and reason), no matches, empty-but-partial, all failed (503), server timeout (504), client timeout (45 s), 402 paywall (1 request, no loop), stale response discarded.
+- Alerts: tests with mocked DB/search/email cover outage (not marked checked, no email), cross-provider duplicate (one email, not re-sent next run), partial results still sent, dry run (no email, no writes), cron secret enforced.
+
+## Key design decisions
+1. **US-default location policy**: explicit foreign-only (including foreign-restricted remote) is excluded; unknown is kept and labelled. This changes one pre-existing test intentionally.
+2. **Outages are not empty results**: 503/504 with diagnostics and no quota use when nothing succeeded; partial results are returned with a banner.
+3. **Relevance tiers instead of keyword OR**: title evidence beats description; employer/location never count.
+4. **No invented data**: unknown location/salary period/apply link stay unknown.
+5. **SimplifyJobs** added as the only new source because it is free, public and needs no key; all other providers unchanged.
+6. **Alert dedupe without a migration**: a second key per posting in the existing table.
+
+## Limitations, skipped or failed checks
+- Not deployed; no post-deploy production test (blocked on GitHub access).
+- No live provider calls from this container (egress allow-list): keyed providers, Greenhouse/Lever/Workday etc. were exercised only through mocks and the production snapshot. Real provider behaviour after deploy must be checked via `diagnostics`.
+- Snapshot has no descriptions, and its apply URLs were reduced to host + synthetic posting path for transfer (`qh-`/`/jobs/<n>`), so URL-based checks in the replay are approximate.
+- Repository-wide lint was already failing at baseline (19 errors in unrelated files); not addressed.
+- The 45 s client timeout and 60 s `maxDuration` assume the Vercel plan allows 60 s functions (it already declared 60 s for the alert cron).
+
+## What Codex should review next
+1. `src/lib/search/internships.ts` location section (`classifyLocationSegment`, `classifyLocation`) — the policy is the biggest behaviour change; check against real ATS formats you know.
+2. `roleIntentsForQuery` / `roleRelevanceForResult` and the intent vocabularies — look for over-narrow terms (mechanical recall) and any field the owner cares about that has no intent.
+3. `source-runtime.ts` — AsyncLocalStorage propagation through every provider path; confirm no provider bypasses `trackedFetch*` / `runLimited`.
+4. `api/cron/job-alerts/route.ts` — run `GET /api/cron/job-alerts?dryRun=1` with the cron secret against production after deploy before the next 08:00 UTC run.
+5. After deploy, run 5–10 searches and read `diagnostics.unconfiguredSources` / `failedSources` to decide whether JSearch/Adzuna/Google Jobs/Bright Data keys need fixing.
+6. Re-run `pnpm eval:search` after any matcher change; refresh the snapshot periodically (method in CLAUDE-CHANGELOG.md).

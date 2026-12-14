@@ -32,13 +32,25 @@ describe('United States location filtering', () => {
     expect(matchesLocationFilter('Bangalore, India', 'United States', 'on-site')).toBe(false);
   });
 
-  it('keeps partially ambiguous foreign-looking locations instead of overblocking', () => {
-    expect(matchesLocationFilter('Remote - Canada', 'United States', 'remote')).toBe(true);
-    expect(matchesLocationFilter('Hybrid - Toronto, Canada', 'United States', 'hybrid')).toBe(true);
+  // Policy change (2026-12-14): remote/hybrid work explicitly restricted to another
+  // country is not evidence that U.S. applicants qualify, so it is excluded from
+  // U.S. searches. Genuinely uncertain wording (no named place) is still kept.
+  it('excludes remote/hybrid roles explicitly restricted to a foreign country', () => {
+    expect(matchesLocationFilter('Remote - Canada', 'United States', 'remote')).toBe(false);
+    expect(matchesLocationFilter('Hybrid - Toronto, Canada', 'United States', 'hybrid')).toBe(
+      false,
+    );
+    // Every place named is in the U.K.; "Multiple locations" is scoped to it.
     expect(
       matchesLocationFilter('Multiple locations: London, United Kingdom', 'United States'),
-    ).toBe(true);
+    ).toBe(false);
+  });
+
+  it('keeps genuinely uncertain or region-wide locations', () => {
     expect(matchesLocationFilter('Americas', 'United States', 'on-site')).toBe(true);
+    expect(matchesLocationFilter('Multiple locations', 'United States', 'on-site')).toBe(true);
+    expect(matchesLocationFilter('Remote', 'United States', 'remote')).toBe(true);
+    expect(matchesLocationFilter('North America', 'United States', 'remote')).toBe(true);
   });
 
   it('does not treat U.S. cities containing country-name fragments as foreign', () => {

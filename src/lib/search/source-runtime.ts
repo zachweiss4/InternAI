@@ -1,0 +1,367 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+/**
+ * Per-search runtime for outbound provider requests.
+ *
+ * Every provider call made during one search runs inside a "run" (overall
+ * deadline + cancellation + a concurrency limit) and inside a "source" (a
+ * user-facing provider name).  The fetch helpers record each request's outcome
+ * against the current source so the search can tell "no matching internships"
+ * apart from "the provider failed / timed out / rejected our key".
+ *
+ * Nothing here logs URLs, headers, or credentials: diagnostics carry only the
+ * source name, counts, durations, and an outcome category.
+ */
+
+export type SourceStatus =
+  | 'ok'
+  | 'partial'
+  | 'empty'
+  | 'error'
+  | 'timeout'
+  | 'auth'
+  | 'quota'
+  | 'not_configured'
+  | 'skipped';
+
+export type FailureKind = 'error' | 'timeout' | 'auth' | 'quota';
+
+export interface SourceDiagnostic {
+  source: string;
+  status: SourceStatus;
+  /** Raw results the source returned before relevance/location filtering. */
+  results: number;
+  requests: number;
+  failedRequests: number;
+  durationMs: number;
+  /** Best-effort sources (speculative crawls) do not make a search "partial". */
+  bestEffort?: boolean;
+}
+
+interface SourceState {
+  name: string;
+  requests: number;
+  failed: number;
+  failures: Record<FailureKind, number>;
+  notConfigured: boolean;
+}
+
+class Limiter {
+  private active = 0;
+  private readonly queue: Array<() => void> = [];
+  constructor(private readonly max: number) {}
+
+  async run<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (this.active >= this.max) {
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => {
+          const index = this.queue.indexOf(start);
+          if (index >= 0) this.queue.splice(index, 1);
+          reject(signal?.reason ?? new Error('aborted'));
+        };
+        const start = () => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        };
+        if (signal?.aborted) return onAbort();
+        signal?.addEventListener('abort', onAbort, { once: true });
+        this.queue.push(start);
+      });
+    }
+    this.active += 1;
+    try {
+      return await task();
+    } finally {
+      this.active -= 1;
+      this.queue.shift()?.();
+    }
+  }
+}
+
+interface RunState {
+  signal: AbortSignal;
+  deadline: number;
+  limiter: Limiter;
+}
+
+const storage = new AsyncLocalStorage<{ run: RunState; source?: SourceState }>();
+
+export const DEFAULT_REQUEST_TIMEOUT_MS = 6500;
+const MAX_CONCURRENT_REQUESTS = 48;
+
+export function createSearchRun(options: {
+  deadlineMs: number;
+  signal?: AbortSignal | null;
+}): RunState & { controller: AbortController; dispose: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(new DOMException('Search deadline reached', 'TimeoutError')),
+    options.deadlineMs,
+  );
+  const onParentAbort = () => controller.abort(options.signal?.reason);
+  if (options.signal?.aborted) controller.abort(options.signal.reason);
+  else options.signal?.addEventListener('abort', onParentAbort, { once: true });
+  return {
+    controller,
+    signal: controller.signal,
+    deadline: Date.now() + options.deadlineMs,
+    limiter: new Limiter(MAX_CONCURRENT_REQUESTS),
+    dispose: () => {
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onParentAbort);
+    },
+  };
+}
+
+export function withSearchRun<T>(run: RunState, fn: () => Promise<T>): Promise<T> {
+  return storage.run({ run }, fn);
+}
+
+function currentRun(): RunState | undefined {
+  return storage.getStore()?.run;
+}
+
+function currentSource(): SourceState | undefined {
+  return storage.getStore()?.source;
+}
+
+/** Milliseconds left before the current run's deadline (Infinity outside a run). */
+export function remainingRunTime(): number {
+  const run = currentRun();
+  return run ? run.deadline - Date.now() : Number.POSITIVE_INFINITY;
+}
+
+/** Providers call this when their API key is missing, so the UI can say so. */
+export function markSourceNotConfigured(): void {
+  const source = currentSource();
+  if (source) source.notConfigured = true;
+}
+
+/** Count a lookup that needed no network call (e.g. an in-memory cached list). */
+export function markSourceUsed(): void {
+  recordRequest();
+}
+
+function recordRequest(): void {
+  const source = currentSource();
+  if (source) source.requests += 1;
+}
+
+export function recordFailure(kind: FailureKind): void {
+  const source = currentSource();
+  if (!source) return;
+  source.failed += 1;
+  source.failures[kind] += 1;
+}
+
+export function failureKindForStatus(status: number): FailureKind {
+  if (status === 401 || status === 403) return 'auth';
+  if (status === 402 || status === 429) return 'quota';
+  return 'error';
+}
+
+export function failureKindForError(error: unknown): FailureKind {
+  const name = error instanceof Error || error instanceof DOMException ? error.name : '';
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  if (name === 'TimeoutError' || name === 'AbortError' || /timed out|deadline/i.test(message)) {
+    return 'timeout';
+  }
+  return 'error';
+}
+
+/** Combines the per-request timeout with the run's deadline/cancellation. */
+export function requestSignal(timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS): AbortSignal {
+  const run = currentRun();
+  const remaining = run ? Math.max(1, run.deadline - Date.now()) : timeoutMs;
+  const timeout = AbortSignal.timeout(Math.min(timeoutMs, remaining));
+  return run ? AbortSignal.any([timeout, run.signal]) : timeout;
+}
+
+export interface TrackedFetchOptions {
+  timeoutMs?: number;
+  /** Treat 404/410 as an empty answer instead of a provider failure (speculative crawls). */
+  notFoundIsEmpty?: boolean;
+}
+
+/**
+ * fetch() + full body read under one abort signal, with outcome tracking.
+ * Returns null for any failure; the failure is recorded on the current source.
+ */
+export async function trackedFetchText(
+  url: string,
+  init: RequestInit & { next?: { revalidate?: number } },
+  options: TrackedFetchOptions = {},
+): Promise<{ status: number; headers: Headers; text: string } | null> {
+  const run = currentRun();
+  const exec = async () => {
+    recordRequest();
+    const signal = requestSignal(options.timeoutMs);
+    try {
+      const res = await fetch(url, { ...init, signal });
+      if (!res.ok) {
+        if (options.notFoundIsEmpty && (res.status === 404 || res.status === 410)) {
+          await res.body?.cancel().catch(() => undefined);
+          return null;
+        }
+        recordFailure(failureKindForStatus(res.status));
+        await res.body?.cancel().catch(() => undefined);
+        return null;
+      }
+      // The same signal covers body consumption, so a stalled body cannot hang the search.
+      const text = await res.text();
+      return { status: res.status, headers: res.headers, text };
+    } catch (error) {
+      recordFailure(failureKindForError(error));
+      return null;
+    }
+  };
+  if (!run) return exec();
+  try {
+    return await run.limiter.run(exec, run.signal);
+  } catch (error) {
+    // Aborted while queued for a slot.
+    recordRequest();
+    recordFailure(failureKindForError(error));
+    return null;
+  }
+}
+
+export async function trackedFetchJson<T>(
+  url: string,
+  init: RequestInit & { next?: { revalidate?: number } },
+  options: TrackedFetchOptions = {},
+): Promise<T | null> {
+  const response = await trackedFetchText(url, init, options);
+  if (!response) return null;
+  try {
+    return JSON.parse(response.text) as T;
+  } catch {
+    recordFailure('error');
+    return null;
+  }
+}
+
+/** Run a node:https style request under the current run's limiter. */
+export async function runLimited<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const run = currentRun();
+  const exec = () => {
+    recordRequest();
+    return task(requestSignal());
+  };
+  if (!run) return exec();
+  return run.limiter.run(exec, run.signal);
+}
+
+function statusFor(state: SourceState, results: number, timedOut: boolean): SourceStatus {
+  if (timedOut) return 'timeout';
+  if (state.requests === 0) {
+    if (results > 0) return 'ok';
+    return state.notConfigured ? 'not_configured' : 'skipped';
+  }
+  if (state.failed >= state.requests) {
+    const { auth, quota, timeout } = state.failures;
+    if (auth > 0) return 'auth';
+    if (quota > 0) return 'quota';
+    if (timeout > 0) return 'timeout';
+    return 'error';
+  }
+  if (state.failed > 0) return results > 0 ? 'partial' : 'error';
+  return results > 0 ? 'ok' : 'empty';
+}
+
+/**
+ * Run one provider inside the current search run.  If the run deadline passes
+ * first, the source is reported as timed out and contributes no results
+ * (in-flight requests are aborted by the run signal).
+ */
+export async function runSource<T>(
+  name: string,
+  task: () => Promise<T[]>,
+  options: { bestEffort?: boolean } = {},
+): Promise<{ results: T[]; diagnostic: SourceDiagnostic }> {
+  const store = storage.getStore();
+  const state: SourceState = {
+    name,
+    requests: 0,
+    failed: 0,
+    failures: { error: 0, timeout: 0, auth: 0, quota: 0 },
+    notConfigured: false,
+  };
+  const started = Date.now();
+  const run = store?.run;
+
+  let timedOut = false;
+  let results: T[] = [];
+  const work = storage.run({ run: run as RunState, source: state }, async () => {
+    try {
+      return await task();
+    } catch (error) {
+      state.requests = Math.max(state.requests, 1);
+      state.failed = state.requests;
+      state.failures[failureKindForError(error)] += 1;
+      return [] as T[];
+    }
+  });
+
+  if (run) {
+    const deadline = new Promise<'deadline'>((resolve) => {
+      if (run.signal.aborted) return resolve('deadline');
+      run.signal.addEventListener('abort', () => resolve('deadline'), { once: true });
+    });
+    const outcome = await Promise.race([work, deadline]);
+    if (outcome === 'deadline') {
+      timedOut = true;
+      work.catch(() => undefined);
+    } else {
+      results = outcome;
+    }
+  } else {
+    results = await work;
+  }
+
+  return {
+    results,
+    diagnostic: {
+      source: name,
+      status: statusFor(state, results.length, timedOut),
+      results: results.length,
+      requests: state.requests,
+      failedRequests: state.failed,
+      durationMs: Date.now() - started,
+      ...(options.bestEffort ? { bestEffort: true } : {}),
+    },
+  };
+}
+
+export type SearchOutcome = 'results' | 'no_matches' | 'partial' | 'all_failed' | 'timeout';
+
+export function summarizeDiagnostics(
+  sources: SourceDiagnostic[],
+  resultCount: number,
+  aborted: boolean,
+): { outcome: SearchOutcome; failedSources: string[]; unconfiguredSources: string[] } {
+  const failedStatuses: SourceStatus[] = ['error', 'timeout', 'auth', 'quota'];
+  const primary = sources.filter(
+    (source) => !source.bestEffort && !['not_configured', 'skipped'].includes(source.status),
+  );
+  const failed = primary.filter((source) => failedStatuses.includes(source.status));
+  const failedSources = failed.map((source) => source.source);
+  const unconfiguredSources = sources
+    .filter((source) => source.status === 'not_configured')
+    .map((source) => source.source);
+
+  if (primary.length > 0 && failed.length === primary.length) {
+    const allTimedOut = failed.every((source) => source.status === 'timeout');
+    return {
+      outcome: allTimedOut || aborted ? 'timeout' : 'all_failed',
+      failedSources,
+      unconfiguredSources,
+    };
+  }
+  if (failed.length > 0) return { outcome: 'partial', failedSources, unconfiguredSources };
+  return {
+    outcome: resultCount > 0 ? 'results' : 'no_matches',
+    failedSources,
+    unconfiguredSources,
+  };
+}

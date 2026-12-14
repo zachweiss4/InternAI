@@ -2,10 +2,12 @@ import 'server-only';
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { getSessionUser } from '@/lib/require-auth';
-import { searchInternships } from '@/lib/search/internships';
+import { searchInternshipsDetailed } from '@/lib/search/internships';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
+// Search uses a 20s provider budget plus an optional boost; leave headroom.
+export const maxDuration = 60;
 
 const FREE_DAILY_LIMIT = 3;
 const WORLDWIDE_LOCATION_VALUES = new Set(['worldwide', 'global', 'anywhere']);
@@ -76,15 +78,40 @@ export async function GET(request: Request) {
           },
         })
       : null;
-  const jobs = await searchInternships({
-    query: q,
-    location,
-    company,
-    season,
-    sort,
-    profile,
-    includeNonUs,
-  });
+  const {
+    results: jobs,
+    diagnostics,
+    interpretation,
+  } = await searchInternshipsDetailed(
+    {
+      query: q,
+      location,
+      company,
+      season,
+      sort,
+      profile,
+      includeNonUs,
+    },
+    { signal: request.signal },
+  );
+
+  // Every source failed or timed out: this is not a "no internships" answer,
+  // and it does not use up a free search.
+  if (
+    jobs.length === 0 &&
+    (diagnostics.outcome === 'all_failed' || diagnostics.outcome === 'timeout')
+  ) {
+    return NextResponse.json(
+      {
+        error: diagnostics.outcome === 'timeout' ? 'search_timeout' : 'sources_unavailable',
+        diagnostics,
+      },
+      {
+        status: diagnostics.outcome === 'timeout' ? 504 : 503,
+        headers: { 'cache-control': 'no-store' },
+      },
+    );
+  }
 
   if (user && !isPaid) {
     const today = utcDateString();
@@ -98,10 +125,12 @@ export async function GET(request: Request) {
   return NextResponse.json({
     results: jobs,
     total: jobs.length,
+    diagnostics,
+    interpretation,
     filters: {
-      location: location ?? undefined,
+      location: location ?? interpretation.location ?? undefined,
       company: company ?? undefined,
-      season: season ?? undefined,
+      season: season ?? interpretation.season ?? undefined,
       profileMatch: profileMatch || undefined,
       includeNonUs: includeNonUs || undefined,
       sort,
