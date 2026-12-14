@@ -544,6 +544,7 @@ export function SearchIsland() {
         const data = await apiFetch(`/api/search?${params.toString()}`, {
           method: 'GET',
           schema: SearchResponseSchema,
+          signal: AbortSignal.timeout(45000),
         });
         setResults(data.results);
         setTotal(data.total);
@@ -554,7 +555,11 @@ export function SearchIsland() {
           setPaywallReason(reason);
           setResults(null);
         } else {
-          toast.error('Search failed. Please try again.');
+          toast.error(
+            err instanceof Error && err.name === 'TimeoutError'
+              ? 'Search took too long. Please retry or narrow your search.'
+              : 'Search failed. Please try again.',
+          );
           setResults([]);
         }
       } finally {

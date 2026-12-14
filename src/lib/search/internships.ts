@@ -755,6 +755,7 @@ const RESUME_SIGNAL_CATALOG: Array<{
       'data analyst',
       'business intelligence',
       'bi analyst',
+      'bi',
       'analytics engineer',
       'reporting analyst',
       'dashboard',
@@ -895,6 +896,7 @@ async function fetchJson<T>(url: string, cacheDaily = true): Promise<T | null> {
   try {
     const res = await withTimeout(
       fetch(url, {
+        signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
         ...(cacheDaily
           ? { next: { revalidate: DAILY_REVALIDATE_SECONDS } }
           : { cache: 'no-store' }),
@@ -921,6 +923,7 @@ async function fetchText(url: string): Promise<string | null> {
   try {
     const res = await withTimeout(
       fetch(url, {
+        signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
         cache: 'no-store',
         headers: {
           accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -1254,6 +1257,7 @@ const ROLE_INTENT_DEFINITIONS: RoleIntentDefinition[] = [
   {
     key: 'data analytics',
     triggers: [
+      'bi',
       'data analytics',
       'data analyst',
       'analytics',
@@ -1543,13 +1547,29 @@ const NON_ROLE_QUERY_TERMS = new Set([
 const TOO_BROAD_ROLE_MATCH_TERMS = new Set(['data', 'business', 'management']);
 
 function roleIntentForQuery(query: string): RoleIntentDefinition | null {
-  const normalized = normalizeText(query);
+  const normalized = normalizeText(query).replace(/[-‐‑–—]+/g, ' ');
   if (!normalized || isGenericInternshipQuery(query)) return null;
-  return (
-    ROLE_INTENT_DEFINITIONS.find((intent) =>
-      intent.triggers.some((trigger) => includesNormalizedTerm(normalized, trigger)),
-    ) ?? null
+  const intents = ROLE_INTENT_DEFINITIONS.filter((intent) =>
+      intent.triggers.some((trigger) => {
+        const phrase = escapeRegex(normalizeText(trigger)).replace(/ /g, '\\s+');
+        // Match complete words, retaining ordinary plurals without matching
+        // abbreviations inside unrelated words (e.g. SWE inside Sweden).
+        const plural = trigger.length > 3 ? 's?' : '';
+        return new RegExp(`(?:^|\\s)${phrase}${plural}(?=\\s|$)`).test(normalized);
+      }),
   );
+  if (intents.length === 0) return null;
+  return {
+    key: intents.map((intent) => intent.key).join(' / '),
+    triggers: uniqueNormalized(intents.flatMap((intent) => intent.triggers)),
+    matchTerms: uniqueNormalized(intents.flatMap((intent) => intent.matchTerms)),
+    // Provider limits are small: visit every field before adding synonyms.
+    providerQueries: uniqueNormalized(
+      Array.from({ length: Math.max(...intents.map((intent) => intent.providerQueries.length)) },
+        (_, index) => intents.flatMap((intent) => intent.providerQueries[index] ?? []),
+      ).flat(),
+    ),
+  };
 }
 
 function isUsableFallbackRoleTerm(term: string): boolean {
@@ -1563,9 +1583,9 @@ function isUsableFallbackRoleTerm(term: string): boolean {
   );
 }
 
-function roleMatchTermsFor(query: string): string[] {
+export function roleMatchTermsFor(query: string): string[] {
   const intent = roleIntentForQuery(query);
-  if (intent) return uniqueNormalized(intent.matchTerms);
+  if (intent) return intent.matchTerms;
   return uniqueNormalized(termsFor(query).filter(isUsableFallbackRoleTerm));
 }
 
@@ -1664,7 +1684,7 @@ function uniqueNormalized(values: string[]): string[] {
   return output;
 }
 
-function generalQueryVariants(query: string, season?: SearchOptions['season']): string[] {
+export function generalQueryVariants(query: string, season?: SearchOptions['season']): string[] {
   const base = query.trim() || 'internship';
   const seasonal = season ? queryWithSeason(base, season) : '';
   const hasSpecificIntent = isFocusedRoleSearch(base);
