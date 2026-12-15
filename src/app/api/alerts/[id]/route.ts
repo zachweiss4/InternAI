@@ -1,5 +1,4 @@
 import 'server-only';
-import { ensureJobAlertSchema } from '@/lib/alerts/ensure-schema';
 import { normalizeAlertInput, serializeJobAlert } from '@/lib/alerts/normalize';
 import { hasAlertCriteria } from '@/lib/alerts/search-requests';
 import { AlertResponse, AlertUpdate } from '@/lib/contracts/alerts';
@@ -33,7 +32,6 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   }
 
   try {
-    await ensureJobAlertSchema();
     const alert = await prisma.jobAlert.findFirst({
       where: { id, userId: user.id },
       select: { id: true },
@@ -66,7 +64,6 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
   const { id } = await params;
 
   try {
-    await ensureJobAlertSchema();
     const alert = await prisma.jobAlert.findFirst({
       where: { id, userId: user.id },
       select: { id: true },

@@ -1,5 +1,4 @@
 import 'server-only';
-import { ensureJobAlertSchema } from '@/lib/alerts/ensure-schema';
 import { normalizeAlertInput, serializeJobAlert } from '@/lib/alerts/normalize';
 import { hasAlertCriteria } from '@/lib/alerts/search-requests';
 import { AlertCreate, AlertResponse, AlertsListResponse } from '@/lib/contracts/alerts';
@@ -15,7 +14,6 @@ export async function GET(req: Request) {
   }
 
   try {
-    await ensureJobAlertSchema();
     const rows = await prisma.jobAlert.findMany({
       where: { userId: user.id },
       orderBy: { createdAt: 'desc' },
@@ -57,7 +55,6 @@ export async function POST(req: Request) {
   }
 
   try {
-    await ensureJobAlertSchema();
     const row = await prisma.jobAlert.create({
       data: { userId: user.id, ...data },
     });

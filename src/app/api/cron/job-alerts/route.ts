@@ -1,5 +1,4 @@
 import 'server-only';
-import { ensureJobAlertSchema } from '@/lib/alerts/ensure-schema';
 import {
   alertFields,
   alertLocations,
@@ -142,7 +141,6 @@ export async function GET(req: Request) {
     newJobTitles: string[];
   }> = [];
 
-  await ensureJobAlertSchema();
   const allAlerts = await prisma.jobAlert.findMany();
   if (allAlerts.length === 0) {
     return Response.json({ sent: 0, checked: 0 });

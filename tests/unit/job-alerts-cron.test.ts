@@ -11,7 +11,6 @@ const db = vi.hoisted(() => ({
 const searchMock = vi.hoisted(() => vi.fn());
 const sendEmailMock = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
 
-vi.mock('@/lib/alerts/ensure-schema', () => ({ ensureJobAlertSchema: async () => {} }));
 vi.mock('@/lib/email/send', () => ({ sendEmail: sendEmailMock }));
 vi.mock('@/lib/db', () => ({
   prisma: {
