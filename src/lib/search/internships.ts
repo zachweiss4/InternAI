@@ -4753,6 +4753,25 @@ function isHttpUrl(rawUrl: string): boolean {
   }
 }
 
+function looksLikeJSearchJob(value: unknown): boolean {
+  return Boolean(value && typeof value === 'object' && ('job_title' in value || 'job_id' in value));
+}
+
+export function jSearchJobsFrom(data: unknown): JSearchJob[] | null {
+  if (Array.isArray(data)) return data as JSearchJob[];
+  if (!data || typeof data !== 'object') return null;
+  const record = data as Record<string, unknown>;
+  for (const key of ['jobs', 'data', 'results', 'items']) {
+    if (Array.isArray(record[key])) return record[key] as JSearchJob[];
+  }
+  for (const value of Object.values(record)) {
+    if (Array.isArray(value) && (value.length === 0 || looksLikeJSearchJob(value[0]))) {
+      return value as JSearchJob[];
+    }
+  }
+  return null;
+}
+
 async function searchJSearch(
   query: string,
   location?: string | null,
@@ -4776,7 +4795,7 @@ async function searchJSearch(
     params.set('work_from_home', 'true');
   }
 
-  const payload = await trackedFetchJson<{ data?: JSearchJob[] }>(
+  const payload = await trackedFetchJson<{ data?: unknown }>(
     `https://api.openwebninja.com/jsearch/search-v2?${params.toString()}`,
     {
       cache: 'force-cache',
@@ -4787,19 +4806,23 @@ async function searchJSearch(
       },
     },
   );
-  if (payload && !Array.isArray(payload.data)) {
-    const record = payload as Record<string, unknown>;
-    const message = typeof record.message === 'string' ? record.message : '';
-    noteSource(
-      redactProviderMessage(
-        `unexpected response (keys: ${Object.keys(record).slice(0, 8).join(', ')}) ${message}`,
-      ),
-    );
+  // search-v2 answers { status, request_id, parameters, data: { cursor, <jobs array> } };
+  // the original endpoint answered data: JSearchJob[].  Accept either.
+  const jobs = jSearchJobsFrom(payload?.data);
+  if (payload && !jobs) {
+    const data = payload.data;
+    const keys =
+      data && typeof data === 'object'
+        ? Object.keys(data as object)
+            .slice(0, 8)
+            .join(', ')
+        : typeof data;
+    noteSource(`unexpected response (data: ${keys})`);
   }
-  const mapped = (payload?.data ?? [])
+  const mapped = (jobs ?? [])
     .map(mapJSearchJob)
     .filter((job): job is InternshipSearchResult => Boolean(job));
-  const returned = payload?.data?.length ?? 0;
+  const returned = jobs?.length ?? 0;
   if (returned > 0 && mapped.length === 0) {
     noteSource(`${returned} returned, none usable (missing title, company or apply link)`);
   }

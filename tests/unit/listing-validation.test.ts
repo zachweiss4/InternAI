@@ -12,6 +12,7 @@ let isSpecificJobUrl: typeof import('@/lib/search/internships').isSpecificJobUrl
 let inferEmployerFromUrl: typeof import('@/lib/search/internships').inferEmployerFromUrl;
 let mapBrightDataJob: typeof import('@/lib/search/internships').mapBrightDataJob;
 let mapJSearchJob: typeof import('@/lib/search/internships').mapJSearchJob;
+let jSearchJobsFrom: typeof import('@/lib/search/internships').jSearchJobsFrom;
 let mapTheirStackJob: typeof import('@/lib/search/internships').mapTheirStackJob;
 let matchesCompanyResult: typeof import('@/lib/search/internships').matchesCompanyResult;
 let normalizeWorkdayPostedAt: typeof import('@/lib/search/internships').normalizeWorkdayPostedAt;
@@ -29,6 +30,7 @@ beforeAll(async () => {
     isSpecificJobUrl,
     mapBrightDataJob,
     mapJSearchJob,
+    jSearchJobsFrom,
     mapTheirStackJob,
     matchesCompanyResult,
     normalizeWorkdayPostedAt,
@@ -556,5 +558,16 @@ describe('individual listing validation', () => {
         'https://jobs.ashbyhq.com/sweatpals/be2f5fa7-2542-40e6-873f-778322bb0522',
       ),
     ).toBe('Sweatpals');
+  });
+});
+
+describe('JSearch response shapes', () => {
+  it('reads jobs from the search-v2 object and the original array', () => {
+    const job = { job_id: 'a', job_title: 'Data Analyst Intern' };
+    expect(jSearchJobsFrom([job])).toEqual([job]);
+    expect(jSearchJobsFrom({ cursor: 'x', jobs: [job] })).toEqual([job]);
+    expect(jSearchJobsFrom({ cursor: null, postings: [job] })).toEqual([job]);
+    expect(jSearchJobsFrom({ cursor: null })).toBeNull();
+    expect(jSearchJobsFrom(undefined)).toBeNull();
   });
 });
