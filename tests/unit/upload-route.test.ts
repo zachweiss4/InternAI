@@ -41,6 +41,15 @@ describe('POST /api/upload', () => {
     expect(await res.json()).toEqual({ error: 'Could not extract resume text' });
   });
 
+  it('rejects a file with no readable text instead of reporting success', async () => {
+    pdfParse.mockResolvedValue({ text: '\n\n\n\n' });
+    const res = await POST(uploadRequest('scan.pdf', 'application/pdf'));
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({
+      error: 'No readable text found. Upload a text-based PDF or DOCX.',
+    });
+  });
+
   it('never imports the blob client', async () => {
     const source = await readFile('src/app/api/upload/route.ts', 'utf8');
     expect(source).not.toContain('@vercel/blob');

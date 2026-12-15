@@ -152,17 +152,18 @@ Plan: `docs/superpowers/plans/2026-12-15-codebase-cleanup.md` (design in `docs/s
 | 4 | `6bc0ae6` | **Behavior change (owner-approved):** deleted `/api/ai/chat` (it relayed anyone's request to the site's AI key without sign-in) and `/api/ai/chat-guarded`. Resume analysis still uses `generateObject`. |
 | 5 | `b5c0a41` | Removed the Bright Data provider (already switched off by the owner). Saved jobs with that source label still parse (test added). |
 | 6 | `048e2a2` | Removed `lib/alerts/ensure-schema.ts`, which re-ran DDL that migrations `20260707000004`–`20260708000000` already apply. |
-| 7 | `ce6f32b` | **Behavior change (owner-approved):** `/api/upload` only extracts resume text; nothing is uploaded to Vercel Blob any more. A file whose text cannot be read now returns an error instead of empty text. Deleted `/api/upload/extract` and `@vercel/blob`. |
+| 7 | `ce6f32b` | **Behavior change (owner-approved):** `/api/upload` only extracts resume text; nothing is uploaded to Vercel Blob any more. A file the parser rejects returns an error, and a scanned or image-only file with no readable text returns 422 with a message (commit after review) instead of silently saving empty text. Deleted `/api/upload/extract` and `@vercel/blob`. |
 | 8 | `f839296` | **Behavior change (owner-approved):** removed the weekly-digest cron (it needed Adzuna keys production does not have, so it sent nothing). `vercel.json` lists two crons. |
 | 9 | `ecfb083` | Deleted dead exports (`searchInternships`, `isUnverifiedLocation`, two example email templates, two `PaywallResponseSchema` copies). |
 | 10 | `1b7b578` | Merged duplicates: one `escapeHtml`, one worldwide-location check (the route now also recognises "international" and "outside US", which the library already treated the same way; test added), one Workday JSON helper, a `ScoringContext` object, one memo helper. |
 | 11 | this commit | Docs list each search key with its source (adds `JSEARCH_API_KEY`), lint is clean (0 errors) and runs in CI, `pnpm audit:unused` (knip) added, stale "Drift = commit rejected" headers reworded, home page component renamed. |
 
 Notes:
-- Tests: 101 before, 105 after (1 Bright Data test removed; 3 upload-route tests, 1 retired-label test, 1 worldwide-words test added).
+- Tests: 101 before, 106 after (1 Bright Data test removed; 4 upload-route tests, 1 retired-label test, 1 worldwide-words test added).
 - `pnpm audit:unused` after the cleanup: no unused files; 61 unused exports remain (mostly search functions exported only for tests and unused parts of kept UI primitives); `tailwindcss` and `tw-animate-css` are reported unused but are loaded from CSS.
 - The "Drift" comment in two old migration files was left alone: editing an applied migration changes its checksum.
-- Existing data: no migration added or removed. Resume files uploaded to Vercel Blob before this change are not deleted by it.
+- Existing data: no migration added or removed. Resume files uploaded to Vercel Blob before this change are not deleted by it and stay publicly readable by URL until the owner deletes the `resumes/` folder in the Vercel Blob store. No URL was ever saved in the database, so nothing in the app uses them.
+- Independent review of the whole branch (fresh reviewer, 2026-12-15): no critical findings; one important finding fixed (text-less resume, test added, 106 tests).
 - Still to ship from the plan: Task 12 (search requires sign-in), after the search improvements are verified on production.
 - Rollback: `git revert --no-commit 221a24a..<last cleanup commit> && git commit` and push, or promote the `221a24a` deployment in Vercel. `BLOB_READ_WRITE_TOKEN` and `BRIGHTDATA_*` would need to be set again only if those features were wanted back.
 

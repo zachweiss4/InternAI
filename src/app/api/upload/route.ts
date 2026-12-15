@@ -63,6 +63,13 @@ export async function POST(req: Request) {
 
   try {
     const text = await extractText(buffer, ext);
+    // A scanned or image-only file parses without error but yields only whitespace.
+    if (!text.trim()) {
+      return NextResponse.json(
+        { error: 'No readable text found. Upload a text-based PDF or DOCX.' },
+        { status: 422 },
+      );
+    }
     return NextResponse.json({
       url: null,
       text,
