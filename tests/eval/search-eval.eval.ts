@@ -22,7 +22,13 @@ vi.mock('server-only', () => ({}));
 
 import { __testing, type InternshipSearchResult } from '@/lib/search/internships';
 import snapshot from './fixtures/production-snapshot-2026-12-14.json';
-import { type EvalListing, type Label, locationMatches, roleLabel } from './rubric';
+import {
+  type EvalListing,
+  type Label,
+  locationMatches,
+  presentationMetrics,
+  roleLabel,
+} from './rubric';
 
 type Params = { q: string; location?: string; includeNonUs?: string };
 type Row = [Params, number, number[]];
@@ -113,6 +119,65 @@ function counts(params: Params, listings: EvalListing[]) {
 const pct = (value: number | null) => (value === null ? 'n/a' : `${Math.round(value * 100)}%`);
 const label = (params: Params) =>
   `${params.q}${params.location ? ` @ ${params.location}` : ''}${params.includeNonUs ? ' (worldwide)' : ''}`;
+
+describe('presentation metrics', () => {
+  it('counts aggregator links, job-site company names, repeated roles and older listings', () => {
+    const base = { source: 'Greenhouse', applyUrl: 'https://x.example/jobs/1' };
+    const listings: EvalListing[] = [
+      {
+        ...base,
+        id: '1',
+        title: 'Data Intern',
+        company: 'Acme',
+        location: 'Austin, TX',
+        host: 'boards.greenhouse.io',
+        ageDays: 3,
+      },
+      {
+        ...base,
+        id: '2',
+        title: 'Data Intern',
+        company: 'Acme',
+        location: 'Seattle, WA',
+        host: 'boards.greenhouse.io',
+        ageDays: null,
+      },
+      {
+        ...base,
+        id: '3',
+        title: 'Finance Intern',
+        company: 'Globex',
+        location: 'Remote',
+        host: 'www.jobleads.com',
+        ageDays: 10,
+      },
+      {
+        ...base,
+        id: '4',
+        title: 'Marketing Intern',
+        company: 'LinkedIn',
+        location: 'See posting',
+        host: 'careers.initech.example',
+        ageDays: 59,
+      },
+      {
+        ...base,
+        id: '5',
+        title: 'Design Intern',
+        company: 'Initech',
+        location: 'Remote',
+        host: 'jobs.lever.co',
+        ageDays: 90,
+      },
+    ];
+    expect(presentationMetrics(listings)).toEqual({
+      aggregatorTop50: 1,
+      siteNameCompany: 1,
+      roleRepeats: 1,
+      olderTop50: 1,
+    });
+  });
+});
 
 describe('search quality evaluation (offline replay)', () => {
   it('replays the production snapshot and writes the report', () => {

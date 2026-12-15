@@ -31,6 +31,10 @@ export interface EvalListing {
   salaryMin?: number;
   salaryMax?: number;
   description?: string;
+  /** Host of the apply link production returned (the replay URL is synthesised from it). */
+  host?: string;
+  /** Age of the posting in days when the snapshot was captured; null when undated. */
+  ageDays?: number | null;
 }
 
 const INTERN_SIGNAL =
@@ -244,4 +248,69 @@ export function locationMatches(
   if (includeNonUs) return 'relevant';
   const label = locationLabel(location);
   return label === 'us' ? 'relevant' : label === 'foreign' ? 'irrelevant' : 'ambiguous';
+}
+
+// ---------------------------------------------------------------------------
+// Presentation metrics (how results are shown, not whether they are relevant)
+// ---------------------------------------------------------------------------
+
+/** Job boards and aggregators: a link there is not the employer's own posting. */
+const AGGREGATOR_HOSTS = [
+  'linkedin.com',
+  'indeed.com',
+  'glassdoor.com',
+  'ziprecruiter.com',
+  'monster.com',
+  'jobleads.com',
+  'interninsider.me',
+  'vaia.com',
+  'bebee.com',
+  'jobilize.com',
+  'dice.com',
+  'lensa.com',
+  'simplyhired.com',
+  'talent.com',
+  'jooble.org',
+  'careerbuilder.com',
+  'adzuna.com',
+  'builtin.com',
+];
+
+/** Names of job sites that must never appear as a posting's employer. */
+const JOB_SITE_NAME =
+  /^(linkedin|indeed|glassdoor|ziprecruiter|monster|jobleads|handshake|wellfound|reddit|twitter|x|public web)(\.com)?$/i;
+
+const OLDER_DAYS = 60;
+
+export interface PresentationMetrics {
+  /** Of the first 50 results, how many link to a job board or aggregator. */
+  aggregatorTop50: number;
+  /** Results whose "company" is the name of a job site. */
+  siteNameCompany: number;
+  /** Extra copies of the same company + title (one per additional location). */
+  roleRepeats: number;
+  /** Of the first 50 results, how many are dated and at least 60 days old. */
+  olderTop50: number;
+}
+
+export function presentationMetrics(listings: EvalListing[]): PresentationMetrics {
+  const top = listings.slice(0, 50);
+  const isAggregator = (listing: EvalListing) => {
+    const host = (listing.host ?? '').replace(/^www\./, '').toLowerCase();
+    return AGGREGATOR_HOSTS.some((known) => host === known || host.endsWith(`.${known}`));
+  };
+  const roles = new Set(
+    listings.map(
+      (listing) => `${listing.company.trim().toLowerCase()}|${listing.title.trim().toLowerCase()}`,
+    ),
+  );
+  return {
+    aggregatorTop50: top.filter(isAggregator).length,
+    siteNameCompany: listings.filter((listing) => JOB_SITE_NAME.test(listing.company.trim()))
+      .length,
+    roleRepeats: listings.length - roles.size,
+    olderTop50: top.filter(
+      (listing) => typeof listing.ageDays === 'number' && listing.ageDays >= OLDER_DAYS,
+    ).length,
+  };
 }
