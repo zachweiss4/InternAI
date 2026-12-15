@@ -1,8 +1,8 @@
 // @:user-owned - your email templates. Edit, add, or delete freely.
 // Each template returns { subject, html, text }; send it via the framework transport:
 //   import { sendEmail } from '@/lib/email/send';
-//   import { welcomeEmail } from '@/lib/email/templates';
-//   await sendEmail({ to: user.email, ...welcomeEmail({ name: user.name }) });
+//   import { jobAlertEmail } from '@/lib/email/templates';
+//   await sendEmail({ to: user.email, ...jobAlertEmail({ ... }) });
 // renderEmail() is a plain inline-styled shell - email clients drop <style>/<link>, so style inline.
 // renderEmail() auto-escapes its heading/body/cta/footer, so pass RAW values (don't escapeHtml() them
 // first - that double-escapes). escapeHtml() is only for when you hand-build an html string yourself.
@@ -66,35 +66,6 @@ export function renderEmail(options: RenderEmailOptions): { html: string; text: 
     ...(options.footer ? ['', options.footer] : []),
   ].join('\n');
   return { html, text };
-}
-
-// ─── Example templates - edit / add / remove to fit the app ───
-
-/** Welcome email for a new signup. */
-export function welcomeEmail(input: { name: string; ctaUrl?: string }): EmailContent {
-  const { html, text } = renderEmail({
-    heading: `Welcome to InternAI, ${input.name}!`,
-    body: [
-      "You're all set to find your next internship. Our AI matches you with roles that fit your skills, location, and goals.",
-      'Start searching now and track every application in one place.',
-    ],
-    cta: input.ctaUrl
-      ? { label: 'Search internships →', url: input.ctaUrl }
-      : { label: 'Search internships →', url: 'https://internai.app/search' },
-    footer: 'You received this because you created an InternAI account.',
-  });
-  return { subject: 'Welcome to InternAI - start your search', html, text };
-}
-
-/** Generic notification email. */
-export function notificationEmail(input: {
-  subject: string;
-  title: string;
-  lines: string[];
-  cta?: { label: string; url: string };
-}): EmailContent {
-  const { html, text } = renderEmail({ heading: input.title, body: input.lines, cta: input.cta });
-  return { subject: input.subject, html, text };
 }
 
 /** Job alert notification email - lists matching internships. */

@@ -1630,15 +1630,6 @@ function hasExplicitNonUsLocationSignal(location: string): boolean {
   return classifyLocation(location) === 'foreign';
 }
 
-/** True when the location field gives no usable place (shown to users as unverified). */
-export function isUnverifiedLocation(location: string): boolean {
-  const normalized = normalizeLocationText(location);
-  return (
-    !normalized ||
-    ['see posting', 'unknown', 'not specified', 'location not listed', 'n a'].includes(normalized)
-  );
-}
-
 function isExplicitNonUsLocationRequest(location?: string | null): boolean {
   if (!location?.trim()) return false;
   if (isWorldwideLocationFilter(location)) return true;
@@ -6287,8 +6278,3 @@ export const __testing = {
     return sortResults(dedupe(scored), effective.sort);
   },
 };
-
-/** Results-only wrapper kept for existing callers and tests. */
-export async function searchInternships(options: SearchOptions): Promise<InternshipSearchResult[]> {
-  return (await searchInternshipsDetailed(options)).results;
-}

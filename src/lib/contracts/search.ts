@@ -100,14 +100,9 @@ export const SearchUnavailableResponseSchema = z.object({
   diagnostics: SearchDiagnosticsSchema,
 });
 
-export const PaywallResponseSchema = z.object({
-  paywallReason: z.enum(['unauthenticated', 'quota_exceeded']),
-});
-
 export type SearchQuery = z.infer<typeof SearchQuerySchema>;
 export type SearchFilters = z.infer<typeof SearchFiltersSchema>;
 export type InternshipResult = z.infer<typeof InternshipResultSchema>;
 export type SearchResponse = z.infer<typeof SearchResponseSchema>;
-export type PaywallResponse = z.infer<typeof PaywallResponseSchema>;
 export type SearchDiagnostics = z.infer<typeof SearchDiagnosticsSchema>;
 export type QueryInterpretation = z.infer<typeof QueryInterpretationSchema>;
