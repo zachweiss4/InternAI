@@ -38,13 +38,27 @@ export interface SourceDiagnostic {
   bestEffort?: boolean;
   /** Short, redacted provider message for a rejected key or exhausted quota. */
   detail?: string;
+  /** Which hosts failed and how (at most 10, most failures first). Never a full URL. */
+  failures?: SourceFailure[];
 }
+
+export interface SourceFailure {
+  /** Host name of the failed request (no path, query or credentials). */
+  target: string;
+  kind: FailureKind;
+  /** HTTP status when the host answered. */
+  status?: number;
+  count: number;
+}
+
+const MAX_REPORTED_FAILURES = 10;
 
 interface SourceState {
   name: string;
   requests: number;
   failed: number;
   failures: Record<FailureKind, number>;
+  failedTargets: Map<string, SourceFailure>;
   notConfigured: boolean;
   detail?: string;
 }
@@ -158,11 +172,37 @@ function recordRequest(): void {
   if (source) source.requests += 1;
 }
 
-export function recordFailure(kind: FailureKind): void {
+/** Reduce a URL or host to a bare host name, so no path, query or key is ever reported. */
+function failureTarget(raw: string): string {
+  try {
+    return new URL(raw).hostname.replace(/^www\./, '').toLowerCase() || 'unknown';
+  } catch {
+    return /^[a-z0-9.-]+$/i.test(raw) ? raw.replace(/^www\./, '').toLowerCase() : 'unknown';
+  }
+}
+
+/**
+ * Count a failed request on the current source.  `target` (a URL or host) and
+ * `status` feed the per-host failure list in the source's diagnostic.
+ */
+export function recordFailure(kind: FailureKind, target?: string, status?: number): void {
   const source = currentSource();
   if (!source) return;
   source.failed += 1;
   source.failures[kind] += 1;
+  if (!target) return;
+  const host = failureTarget(target);
+  const key = `${host}|${kind}|${status ?? ''}`;
+  const entry = source.failedTargets.get(key);
+  if (entry) entry.count += 1;
+  else {
+    source.failedTargets.set(key, {
+      target: host,
+      kind,
+      ...(status === undefined ? {} : { status }),
+      count: 1,
+    });
+  }
 }
 
 /**
@@ -267,7 +307,7 @@ export async function trackedFetchText(
           await res.body?.cancel().catch(() => undefined);
           return null;
         }
-        recordFailure(failureKindForStatus(res.status));
+        recordFailure(failureKindForStatus(res.status), url, res.status);
         const body = await res.text().catch(() => '');
         recordFailureDetail(
           `HTTP ${res.status}: ${redactProviderMessage(body.slice(0, 2000)) ?? ''}`.trim(),
@@ -279,7 +319,7 @@ export async function trackedFetchText(
       return { status: res.status, headers: res.headers, text };
     } catch (error) {
       const kind = failureKindForError(error);
-      recordFailure(kind);
+      recordFailure(kind, url);
       recordFailureDetail(
         kind === 'timeout' ? 'request timed out' : redactProviderMessage(String(error)),
       );
@@ -292,7 +332,7 @@ export async function trackedFetchText(
   } catch (error) {
     // Aborted while queued for a slot.
     recordRequest();
-    recordFailure(failureKindForError(error));
+    recordFailure(failureKindForError(error), url);
     return null;
   }
 }
@@ -307,7 +347,7 @@ export async function trackedFetchJson<T>(
   try {
     return JSON.parse(response.text) as T;
   } catch {
-    recordFailure('error');
+    recordFailure('error', url);
     return null;
   }
 }
@@ -356,6 +396,7 @@ export async function runSource<T>(
     requests: 0,
     failed: 0,
     failures: { error: 0, timeout: 0, auth: 0, quota: 0 },
+    failedTargets: new Map(),
     notConfigured: false,
   };
   const started = Date.now();
@@ -401,6 +442,13 @@ export async function runSource<T>(
       durationMs: Date.now() - started,
       ...(options.bestEffort ? { bestEffort: true } : {}),
       ...(state.detail ? { detail: state.detail } : {}),
+      ...(state.failedTargets.size > 0
+        ? {
+            failures: [...state.failedTargets.values()]
+              .sort((a, b) => b.count - a.count)
+              .slice(0, MAX_REPORTED_FAILURES),
+          }
+        : {}),
     },
   };
 }

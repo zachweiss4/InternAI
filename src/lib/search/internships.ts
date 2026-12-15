@@ -5312,12 +5312,12 @@ async function workdayJson<T>(
       },
     });
     if (response.status < 200 || response.status >= 300) {
-      recordFailure(failureKindForStatus(response.status));
+      recordFailure(failureKindForStatus(response.status), url, response.status);
       return null;
     }
     return JSON.parse(response.text) as T;
   } catch (error) {
-    recordFailure(failureKindForError(error));
+    recordFailure(failureKindForError(error), url);
     return null;
   }
 }
@@ -5813,7 +5813,7 @@ async function searchSimplifyListings(
   if (load.state === 'pending') return []; // cold instance: reported as skipped
   markSourceUsed();
   if (load.state === 'failed') {
-    recordFailure('error');
+    recordFailure('error', 'raw.githubusercontent.com');
     return [];
   }
   const { listings } = load;

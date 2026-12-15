@@ -24,6 +24,7 @@ vi.mock('node:https', () => ({
 import {
   createSearchRun,
   providerSecret,
+  recordFailure,
   redactProviderMessage,
   runSource,
   summarizeDiagnostics,
@@ -111,6 +112,40 @@ describe('source runtime', () => {
     );
     expect(rejected.diagnostic.detail).not.toContain('s3cret');
     expect(redactProviderMessage('{"message":"Forbidden"}')).toBe('Forbidden');
+  });
+
+  it('lists which hosts failed inside a source, without URLs', async () => {
+    const run = createSearchRun({ deadlineMs: 5000 });
+    const { diagnostic } = await withSearchRun(run, () =>
+      runSource('Company career sites', async () => {
+        recordFailure('timeout', 'https://a.example/x?token=s3cret');
+        recordFailure('timeout', 'a.example');
+        recordFailure('error', 'https://www.b.example/y', 404);
+        await trackedFetchText(`${baseUrl}/forbidden`, {});
+        return ['one result'];
+      }),
+    );
+    run.dispose();
+    expect(diagnostic.failures).toEqual([
+      { target: 'a.example', kind: 'timeout', count: 2 },
+      { target: 'b.example', kind: 'error', status: 404, count: 1 },
+      { target: '127.0.0.1', kind: 'auth', status: 403, count: 1 },
+    ]);
+    expect(JSON.stringify(diagnostic)).not.toContain('s3cret');
+  });
+
+  it('omits the failure list when nothing failed and caps it at ten hosts', async () => {
+    const run = createSearchRun({ deadlineMs: 5000 });
+    const clean = await withSearchRun(run, () => runSource('Clean', async () => ['x']));
+    expect('failures' in clean.diagnostic).toBe(false);
+    const noisy = await withSearchRun(run, () =>
+      runSource('Noisy', async () => {
+        for (let i = 0; i < 14; i += 1) recordFailure('error', `host${i}.example`, 500);
+        return [];
+      }),
+    );
+    run.dispose();
+    expect(noisy.diagnostic.failures).toHaveLength(10);
   });
 
   it('reads provider keys without pasted whitespace or wrapping quotes', () => {
