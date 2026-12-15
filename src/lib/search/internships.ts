@@ -76,6 +76,8 @@ export interface InternshipSearchResult {
   terms?: string[];
   /** Set when the only apply link is a job board or aggregator (its site, e.g. "jobleads.com"). */
   applyVia?: string;
+  /** 'older' when the posting is dated and at least 60 days old (it may be closed). */
+  ageFlag?: 'older';
 }
 
 type ScoredInternshipSearchResult = InternshipSearchResult & { matchScore: number };
@@ -4287,17 +4289,74 @@ function dedupe(results: ScoredInternshipSearchResult[]): ScoredInternshipSearch
   });
 }
 
+/** Dated listings this old are ranked lower and marked "older" on the card. */
+const OLDER_LISTING_DAYS = 60;
+/** Age at which the ranking adjustment stops growing. */
+const OLDEST_PENALTY_DAYS = 120;
+const AGGREGATOR_LINK_ADJUSTMENT = -8;
+const OLDER_LISTING_ADJUSTMENT = -6;
+const OLDEST_LISTING_ADJUSTMENT = -14;
+
+function listingAgeDays(postedAt: string | null | undefined, now: number): number | null {
+  const posted = postingDateTimestamp(postedAt);
+  return posted > 0 ? (now - posted) / DAY_MS : null;
+}
+
+/**
+ * Points added to a result's score for ordering only (the percent shown on
+ * the card is unchanged): -8 when the only apply link is a job board or
+ * aggregator; -6 for a dated listing at 60 days, growing evenly to -14 at 120
+ * days and beyond.  Undated listings are not adjusted.
+ */
+export function rankAdjustment(
+  result: { applyVia?: string; postedAt: string | null },
+  now = Date.now(),
+): number {
+  let adjustment = result.applyVia ? AGGREGATOR_LINK_ADJUSTMENT : 0;
+  const age = listingAgeDays(result.postedAt, now);
+  if (age !== null && age >= OLDER_LISTING_DAYS) {
+    const progress = Math.min(
+      1,
+      (age - OLDER_LISTING_DAYS) / (OLDEST_PENALTY_DAYS - OLDER_LISTING_DAYS),
+    );
+    adjustment +=
+      OLDER_LISTING_ADJUSTMENT + (OLDEST_LISTING_ADJUSTMENT - OLDER_LISTING_ADJUSTMENT) * progress;
+  }
+  return Math.round(adjustment);
+}
+
+/** Mark dated listings that are at least 60 days old. Run after dedupe, on merged cards. */
+function flagOlderListings(
+  results: ScoredInternshipSearchResult[],
+  now = Date.now(),
+): ScoredInternshipSearchResult[] {
+  return results.map((result) => {
+    const age = listingAgeDays(result.postedAt, now);
+    const { ageFlag: _stale, ...rest } = result;
+    return age !== null && age >= OLDER_LISTING_DAYS
+      ? { ...rest, ageFlag: 'older' as const }
+      : rest;
+  });
+}
+
 function sortResults(
   results: ScoredInternshipSearchResult[],
   sort: 'relevance' | 'newest' = 'relevance',
+  now = Date.now(),
 ): ScoredInternshipSearchResult[] {
-  return results.sort((a, b) => {
-    if (sort === 'newest') {
+  if (sort === 'newest') {
+    return results.sort((a, b) => {
       const dateDiff = postingDateTimestamp(b.postedAt) - postingDateTimestamp(a.postedAt);
       if (dateDiff !== 0) return dateDiff;
       return b.matchScore - a.matchScore;
-    }
-    if (b.matchScore !== a.matchScore) return b.matchScore - a.matchScore;
+    });
+  }
+  const rank = new Map(
+    results.map((result) => [result, result.matchScore + rankAdjustment(result, now)]),
+  );
+  return results.sort((a, b) => {
+    const rankDiff = (rank.get(b) ?? 0) - (rank.get(a) ?? 0);
+    if (rankDiff !== 0) return rankDiff;
     return postingDateTimestamp(b.postedAt) - postingDateTimestamp(a.postedAt);
   });
 }
@@ -6344,7 +6403,7 @@ export async function searchInternshipsDetailed(
         }
       }
 
-      const sorted = sortResults(dedupe(scored), effective.sort);
+      const sorted = sortResults(flagOlderListings(dedupe(scored)), effective.sort);
       const results =
         typeof effective.limit === 'number' ? sorted.slice(0, effective.limit) : sorted;
       const summary = summarizeDiagnostics(
@@ -6395,6 +6454,6 @@ export const __testing = {
       profileLocations: [],
       modalityPreference,
     });
-    return sortResults(dedupe(scored), effective.sort);
+    return sortResults(flagOlderListings(dedupe(scored)), effective.sort);
   },
 };

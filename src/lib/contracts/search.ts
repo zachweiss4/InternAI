@@ -37,6 +37,7 @@ export const InternshipResultSchema = z.object({
   relevance: z.enum(['title', 'related']).optional(),
   terms: z.array(z.string()).optional(),
   applyVia: z.string().optional(),
+  ageFlag: z.enum(['older']).optional(),
 });
 
 export const SearchOutcomeSchema = z.enum([

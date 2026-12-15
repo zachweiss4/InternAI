@@ -585,3 +585,96 @@ describe('employer names and apply links', () => {
     expect(alone[0]?.applyVia).toBe('bebee.com');
   });
 });
+
+describe('ranking adjustments for link quality and age', () => {
+  const NOW = Date.parse('2026-12-15T12:00:00Z');
+  const daysAgo = (days: number) => new Date(NOW - days * 86_400_000).toISOString();
+
+  it('lowers rank for aggregator-only links and for listings 60 or more days old', () => {
+    const adjust = (applyVia: string | undefined, postedAt: string | null) =>
+      m.rankAdjustment({ applyVia, postedAt }, NOW);
+    expect(adjust(undefined, null)).toBe(0);
+    expect(adjust(undefined, daysAgo(59))).toBe(0);
+    expect(adjust(undefined, daysAgo(60))).toBe(-6);
+    expect(adjust(undefined, daysAgo(90))).toBe(-10);
+    expect(adjust(undefined, daysAgo(120))).toBe(-14);
+    expect(adjust(undefined, daysAgo(170))).toBe(-14);
+    expect(adjust('jobleads.com', daysAgo(10))).toBe(-8);
+    expect(adjust('jobleads.com', daysAgo(120))).toBe(-22);
+  });
+
+  it('orders equal matches employer-link first, then aggregator link, then older listing', () => {
+    vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
+    try {
+      const raw = [
+        listing({
+          id: 'old',
+          company: 'Oldco',
+          applyUrl: 'https://boards.greenhouse.io/oldco/jobs/1',
+          postedAt: daysAgo(100),
+        }),
+        listing({
+          id: 'agg',
+          company: 'Aggco',
+          source: 'JSearch',
+          applyUrl: 'https://www.jobleads.com/us/job/1',
+          postedAt: daysAgo(2),
+        }),
+        listing({
+          id: 'undated',
+          company: 'Nodate',
+          applyUrl: 'https://boards.greenhouse.io/nodate/jobs/1',
+          postedAt: null,
+        }),
+        listing({
+          id: 'fresh',
+          company: 'Freshco',
+          applyUrl: 'https://boards.greenhouse.io/freshco/jobs/1',
+          postedAt: daysAgo(2),
+        }),
+      ];
+      const results = m.__testing.filterLikeSearch(raw, { query: 'software engineering' });
+      const ids = results.map((result) => result.id);
+      expect(ids).toHaveLength(4);
+      expect(ids.indexOf('fresh')).toBeLessThan(ids.indexOf('old'));
+      expect(ids.indexOf('undated')).toBeLessThan(ids.indexOf('old'));
+      const byId = new Map(results.map((result) => [result.id, result]));
+      expect(byId.get('old')?.ageFlag).toBe('older');
+      expect(byId.get('fresh')?.ageFlag).toBeUndefined();
+      expect(byId.get('undated')?.ageFlag).toBeUndefined();
+      expect(byId.get('agg')?.applyVia).toBe('jobleads.com');
+      // The percent shown on the card is not changed by the adjustments.
+      expect(byId.get('old')?.matchScore).toBe(byId.get('fresh')?.matchScore);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('puts an aggregator-only copy below an equal employer-link copy', () => {
+    vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
+    try {
+      const raw = [
+        listing({
+          id: 'agg',
+          company: 'Aggco',
+          applyUrl: 'https://www.jobleads.com/us/job/1',
+          postedAt: daysAgo(1),
+        }),
+        listing({
+          id: 'emp',
+          company: 'Empco',
+          applyUrl: 'https://empco.example/positions/1',
+          postedAt: daysAgo(30),
+        }),
+      ];
+      const scores = m.__testing
+        .filterLikeSearch(raw, { query: 'software engineering' })
+        .map((result) => [result.id, result.matchScore]);
+      // Only meaningful when both score the same; the newer aggregator copy used to come first.
+      expect(scores[0]?.[1]).toBe(scores[1]?.[1]);
+      expect(scores.map(([id]) => id)).toEqual(['emp', 'agg']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
