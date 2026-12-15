@@ -5,8 +5,6 @@ import { env } from '@/lib/env';
 import {
   type CheckoutVerificationResult,
   checkoutVerificationResultSchema,
-  type SubscriptionStatusResult,
-  subscriptionStatusResultSchema,
 } from '@/lib/stripe-billing/schema';
 
 export class StripeBillingConfigurationError extends Error {
@@ -18,10 +16,6 @@ export class StripeBillingConfigurationError extends Error {
 
 export interface VerifyCheckoutSessionInput {
   sessionId: string;
-}
-
-export interface GetSubscriptionStatusInput {
-  email: string;
 }
 
 async function getStripeCheckoutVerification(
@@ -66,13 +60,4 @@ export async function verifyCheckoutSession(
   input: VerifyCheckoutSessionInput,
 ): Promise<CheckoutVerificationResult> {
   return getStripeCheckoutVerification(input.sessionId);
-}
-
-export async function getSubscriptionStatus(
-  input: GetSubscriptionStatusInput,
-): Promise<SubscriptionStatusResult> {
-  return subscriptionStatusResultSchema.parse({
-    active: false,
-    customer_email: input.email,
-  });
 }

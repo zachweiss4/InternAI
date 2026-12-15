@@ -2,10 +2,6 @@
 
 import { z } from 'zod';
 
-export const checkoutSessionQuerySchema = z.object({
-  session_id: z.string().min(1, 'session_id is required'),
-});
-
 export const verifiedPaymentSchema = z.object({
   amount_usd: z.number(),
   customer_email: z.string().email().nullable().optional(),
@@ -20,14 +16,4 @@ export const checkoutVerificationResultSchema = z.object({
   error: z.string().optional(),
 });
 
-export const subscriptionStatusResultSchema = z.object({
-  active: z.boolean(),
-  plan: z.string().optional(),
-  monthly_amount: z.number().optional(),
-  current_period_end: z.string().nullable().optional(),
-  customer_email: z.string().email().optional(),
-  error: z.string().optional(),
-});
-
 export type CheckoutVerificationResult = z.infer<typeof checkoutVerificationResultSchema>;
-export type SubscriptionStatusResult = z.infer<typeof subscriptionStatusResultSchema>;
