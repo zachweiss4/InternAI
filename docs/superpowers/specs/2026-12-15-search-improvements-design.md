@@ -43,7 +43,7 @@ Search will still not be exhaustive. Every change is measured and the numbers ar
 
 - All provider work stays inside the existing search deadline and source runtime (`source-runtime.ts`).
 - No migration. No credentials in code, logs or reports.
-- Job alerts must keep sending the same postings: grouping (item 3) and the cache (item 6) apply to the search page only, not to the alert cron.
+- Job alerts: grouping (item 3), widening (item 2) and the cache (item 6) apply to the search page only; the alert cron turns none of them on, so alerts make no extra provider requests. The employer-name and apply-link fixes (item 1) are corrections and apply everywhere, so an alert no longer lists a posting under a job site's name. Alerts sort by newest, which item 4 does not change.
 - Saved jobs and the tracker keep working with existing rows.
 - The live snapshot must be captured before search requires sign-in (cleanup Task 12), because it is taken unauthenticated from the owner's browser.
 
@@ -66,21 +66,27 @@ The owner handed over the how ("do all"), so A is my call.
 **7. Failure detail.** `recordFailure` takes an optional target (employer name or host, never a full URL). The "Company career sites" diagnostic gains `failures: [{ target, kind, count }]`, top 10. After the first deploy, sample three searches. An employer that fails all three with a 4xx is fixed if the cause is plain (moved board, wrong tenant) or switched off in the company directory with a dated comment. Timeouts are left alone.
 
 **1. Employer links.**
-- Extend the aggregator host list with the hosts measured above plus indeed.com, dice.com and lensa.com. LinkedIn job pages count as an aggregator link.
+- Extend the aggregator host list with the hosts measured above plus dice.com and lensa.com. LinkedIn job pages count as an aggregator link. The existing rule that drops linkedin.com and indeed.com links from every source except the social-web source stays as it is (no record of why it was added, so it is not loosened here).
 - When two copies of a posting merge, the merged card takes the best apply link by host rank, whichever copy is the representative.
-- A result whose only link is an aggregator gets the same penalty a third-party board gets today (8 points) and carries `applyVia: '<site name>'`. The card shows "Apply on jobleads.com" in place of the plain apply label.
+- A result whose only link is an aggregator is ranked 8 points lower (see Ranking below) and carries `applyVia: '<site name>'`. The card shows "Apply on jobleads.com" in place of the plain apply label.
 - A web or social result never uses the site name as the company. For LinkedIn titles shaped "X hiring Y in Z | LinkedIn" the employer is X. If no employer can be read, the result is dropped rather than shown under a made-up name.
 
-**4. Old listings.** A dated listing loses 6 points at 60 days, rising to 14 at 120 days or more. Undated listings are not penalised. The result carries `ageFlag: 'older'` and the card shows "Posted N months ago, may be closed". Sorting by newest is unchanged.
+**4. Old listings.** A dated listing is ranked 6 points lower at 60 days, rising to 14 at 120 days or more (see Ranking below). Undated listings are not penalised. The result carries `ageFlag: 'older'` and the card shows "Posted N months ago, may be closed". Sorting by newest is unchanged.
 
-**3. One card per role.** After dedupe, results with the same normalised company and title (season and year kept) become one card: the best-scored copy, plus `otherLocations: [{ location, applyUrl }]` (up to 25, then a count). Location filters run before grouping, so only matching locations are listed. Grouping is an option the search route turns on; the alert cron does not.
+**3. One card per role.** After dedupe, results with the same normalised company and title (season and year kept) become one card: the best-scored copy, plus `otherLocations: [{ id, location, applyUrl }]` (up to 25, then a count). The card shows as saved or applied when any id in the group is saved or applied; Save stores the copy shown; applying through a location's link records that location's id. Existing saved rows are untouched. Location filters run before grouping, so only matching locations are listed. Grouping is an option the search route turns on; the alert cron does not.
 
-**2. Thin searches.** After scoring, if fewer than 25 results and at least 5 s remain:
-- request page 2 from Google Jobs and JSearch for the main query;
-- run up to two related-field queries from a small table keyed by role intent (for example business technology: information systems, business analyst; accounting: audit, tax).
-Results that match only a related field get `relevance: 'related'`, the existing "related" badge and the existing 6-point demotion. The response lists the fields added (`interpretation.widenedWith`) and the page says "Few direct matches. Also showing: …". Cost: at most 2 extra SerpAPI and 3 extra JSearch requests, only on thin searches.
+**2. Thin searches.** A search is thin when it would show fewer than 25 cards (after dedupe and grouping), it names a field (not a bare "internship" query) and it has no company filter. Then, in this order:
+- re-score the listings already fetched from company boards and SimplifyJobs against up to two related fields from a small table keyed by role intent (for example business technology: information systems, business analyst; accounting: audit, tax). This costs no requests;
+- if still thin and at least 5 s remain, request page 2 of the main query from Google Jobs and JSearch, and run the related-field queries on JSearch only.
+Results that match only a related field get `relevance: 'related'`, the existing "related" badge, and sort after every direct match. The response lists the fields added (`interpretation.widenedWith`) and the page says "Few direct matches. Also showing: …". Cost: at most 1 extra SerpAPI and 3 extra JSearch requests, only on thin searches.
 
-**6. Repeat searches.** An in-memory map per server instance, 30 minutes, at most 50 entries, keyed by the provider-facing inputs (query, location, company, season, non-US flag). It stores raw provider results and diagnostics only when no source failed. Scoring, profile matching and grouping still run per request, so personalised ranking is unaffected. Diagnostics report `cache: 'hit' | 'miss'` and the age. A cached search still counts toward the free daily limit. Vercel may serve a repeat from a different instance, so the hit rate is measured and reported, not assumed.
+**6. Repeat searches.** An in-memory map per server instance, 30 minutes, at most 50 entries, keyed by the provider-facing inputs (query, location, company, season, non-US flag). It stores raw provider results and diagnostics only when no source ended in error, timeout or quota (the normal "partial" state of company career sites, where some employers do not answer, does not block storing). Scoring, profile matching and grouping still run per request, so personalised ranking is unaffected. Diagnostics report `cache: 'hit' | 'miss'` and the age. A cached search still counts toward the free daily limit. Vercel may serve a repeat from a different instance, so the hit rate is measured and reported, not assumed. Google Jobs and JSearch answers are already cached for hours by the framework; the gain here is the company career-site crawl, which is not.
+
+**Ranking.** Today the score is capped at 100 and most strong results sit at the cap, so subtracting points from the score would change little. The percent shown on the card stays as it is. Ordering uses a separate uncapped rank value: the pre-cap score minus the aggregator-link and age adjustments, computed on the merged card (after duplicates are combined). The adjustments only reorder; they never push a result under the cutoff that removes it. If the replay shows top-10 precision falling on any query, the adjustments are reduced to tie-breakers among equal scores and that is reported.
+
+## Calls made after the design check
+
+A fresh reviewer read this design against the code and raised seven gaps. All were technical and are settled above: ranking by an uncapped value while the shown percent stays; the LinkedIn/Indeed drop rule stays; "thin" counts cards and skips company and generic searches; what the alert cron does and does not get; related fields re-score the existing pool first and use JSearch only for new requests; grouped cards carry an id per location; what blocks the cache from storing. One limit: the snapshot keeps production's merged output, so "best link among merged copies" (item 1) and widening (item 2) are measured live, not in the replay.
 
 ## Checks
 
