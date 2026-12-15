@@ -6330,13 +6330,19 @@ export async function searchInternshipsDetailed(
             ),
           ),
         ),
-        runSource('Bright Data', () =>
-          searchBrightDataGoogleJobs(
-            primaryProviderQuery,
-            providerLocation,
-            effective.company,
-            effective.season,
-          ),
+        // Bright Data duplicates Google Jobs (SerpAPI) and its parsed Google
+        // Jobs answer often takes longer than the request timeout, so it
+        // does not mark a search partial when it fails.
+        runSource(
+          'Bright Data',
+          () =>
+            searchBrightDataGoogleJobs(
+              primaryProviderQuery,
+              providerLocation,
+              effective.company,
+              effective.season,
+            ),
+          { bestEffort: true },
         ),
         runSource('Adzuna', () =>
           flat(
