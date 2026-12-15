@@ -1,7 +1,8 @@
 import 'server-only';
-import { assertCronAuthorized, escapeHtml } from '@/lib/cron';
+import { assertCronAuthorized } from '@/lib/cron';
 import { prisma } from '@/lib/db';
 import { sendEmail } from '@/lib/email/send';
+import { escapeHtml } from '@/lib/email/templates';
 import { env } from '@/lib/env';
 
 export const dynamic = 'force-dynamic';

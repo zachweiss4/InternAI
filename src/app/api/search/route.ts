@@ -2,7 +2,7 @@ import 'server-only';
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { getSessionUser } from '@/lib/require-auth';
-import { searchInternshipsDetailed } from '@/lib/search/internships';
+import { isWorldwideLocationFilter, searchInternshipsDetailed } from '@/lib/search/internships';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -10,22 +10,17 @@ export const runtime = 'nodejs';
 export const maxDuration = 60;
 
 const FREE_DAILY_LIMIT = 3;
-const WORLDWIDE_LOCATION_VALUES = new Set(['worldwide', 'global', 'anywhere']);
 
 function utcDateString(): string {
   return new Date().toISOString().slice(0, 10);
-}
-
-function isWorldwideLocation(value: string | null): boolean {
-  return Boolean(value && WORLDWIDE_LOCATION_VALUES.has(value.trim().toLowerCase()));
 }
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const requestedLocation = searchParams.get('location')?.trim() || null;
   const includeNonUs =
-    searchParams.get('includeNonUs') === 'true' || isWorldwideLocation(requestedLocation);
-  const location = isWorldwideLocation(requestedLocation) ? null : requestedLocation;
+    searchParams.get('includeNonUs') === 'true' || isWorldwideLocationFilter(requestedLocation);
+  const location = isWorldwideLocationFilter(requestedLocation) ? null : requestedLocation;
   const company = searchParams.get('company')?.trim() || null;
   const q = searchParams.get('q')?.trim() || (company ? 'internship' : '');
   if (!q && !company) {

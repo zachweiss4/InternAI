@@ -1162,17 +1162,6 @@ function normalizeQuery(
   return `${seasonTerm}${cleaned ? `${cleaned} internship` : 'internship'}`.trim();
 }
 
-const matchHaystackCache = new Map<string, string>();
-
-function matchHaystack(text: string): string {
-  const cached = matchHaystackCache.get(text);
-  if (cached !== undefined) return cached;
-  const normalized = normalizeForMatch(text);
-  if (matchHaystackCache.size > 4000) matchHaystackCache.clear();
-  matchHaystackCache.set(text, normalized);
-  return normalized;
-}
-
 /**
  * Whole-word/phrase match (see text-match.ts).  Previously longer terms used
  * plain substring matching, so "swe" matched "Sweden", "tax" matched
@@ -1198,6 +1187,8 @@ function memoizeString<T>(fn: (value: string) => T, maxEntries = 5000): (value: 
     return result;
   };
 }
+
+const matchHaystack = memoizeString(normalizeForMatch, 4000);
 
 function normalizeLocationText(text: string): string {
   return text
@@ -1250,7 +1241,7 @@ function isKnownUsCityLocationFilter(filter: string): boolean {
   return US_CITY_LOCATION_FILTERS.some((city) => normalizeLocationText(city) === normalizedFilter);
 }
 
-function isWorldwideLocationFilter(filter?: string | null): boolean {
+export function isWorldwideLocationFilter(filter?: string | null): boolean {
   const normalizedFilter = normalizeLocationText(filter ?? '');
   return ['worldwide', 'global', 'anywhere', 'international', 'outside us', 'outside u s'].includes(
     normalizedFilter,
@@ -5297,46 +5288,24 @@ function requestText(
   );
 }
 
-async function postWorkdayJson<T>(
+/** Workday JSON request: POST when `body` is given, GET otherwise. */
+async function workdayJson<T>(
   url: string,
-  body: unknown,
-  cookie?: string,
-  referer?: string,
+  request: { body?: unknown; cookie?: string; referer?: string } = {},
 ): Promise<T | null> {
-  const payload = JSON.stringify(body);
+  const { cookie, referer } = request;
+  const payload = request.body === undefined ? undefined : JSON.stringify(request.body);
   try {
     const response = await requestText(url, {
-      method: 'POST',
+      ...(payload === undefined ? {} : { method: 'POST', body: payload }),
       headers: {
         accept: 'application/json',
-        'content-type': 'application/json',
-        'content-length': Buffer.byteLength(payload),
-        'user-agent': 'Mozilla/5.0',
-        ...(cookie ? { cookie } : {}),
-        ...(referer ? { referer } : {}),
-      },
-      body: payload,
-    });
-    if (response.status < 200 || response.status >= 300) {
-      recordFailure(failureKindForStatus(response.status));
-      return null;
-    }
-    return JSON.parse(response.text) as T;
-  } catch (error) {
-    recordFailure(failureKindForError(error));
-    return null;
-  }
-}
-
-async function getWorkdayJson<T>(
-  url: string,
-  cookie?: string,
-  referer?: string,
-): Promise<T | null> {
-  try {
-    const response = await requestText(url, {
-      headers: {
-        accept: 'application/json',
+        ...(payload === undefined
+          ? {}
+          : {
+              'content-type': 'application/json',
+              'content-length': Buffer.byteLength(payload),
+            }),
         'user-agent': 'Mozilla/5.0',
         ...(cookie ? { cookie } : {}),
         ...(referer ? { referer } : {}),
@@ -5426,12 +5395,11 @@ async function searchWorkdayCompanyJobs(
   const searchVariant = async (variant: string): Promise<WorkdayJob[]> => {
     const collected: WorkdayJob[] = [];
     for (let page = 0; page < pageCount; page += 1) {
-      const response = await postWorkdayJson<{ jobPostings?: WorkdayJob[] }>(
-        url,
-        { appliedFacets: {}, limit: pageSize, offset: page * pageSize, searchText: variant },
+      const response = await workdayJson<{ jobPostings?: WorkdayJob[] }>(url, {
+        body: { appliedFacets: {}, limit: pageSize, offset: page * pageSize, searchText: variant },
         cookie,
-        sessionUrl,
-      );
+        referer: sessionUrl,
+      });
       const postings = response?.jobPostings ?? [];
       collected.push(...postings);
       if (postings.length < pageSize) break;
@@ -5465,7 +5433,10 @@ async function searchWorkdayCompanyJobs(
     internshipCandidates.slice(0, fullCompanyScan ? 80 : 40).map((job) => {
       const detailUrl = workdayDetailUrl(job, entry);
       return detailUrl
-        ? getWorkdayJson<{ jobPostingInfo?: WorkdayJobPostingInfo }>(detailUrl, cookie, sessionUrl)
+        ? workdayJson<{ jobPostingInfo?: WorkdayJobPostingInfo }>(detailUrl, {
+            cookie,
+            referer: sessionUrl,
+          })
         : Promise.resolve(null);
     }),
   );
@@ -5983,15 +5954,28 @@ export function interpretSearchQuery(raw: string): QueryInterpretation {
 // Orchestration
 // ---------------------------------------------------------------------------
 
+/** Everything scoring needs besides the listings themselves. */
+interface ScoringContext {
+  options: SearchOptions;
+  query: string;
+  queryTerms: string[];
+  profileSignals: ProfileSignal[];
+  profileLocations: string[];
+  modalityPreference?: InternshipSearchResult['modality'] | null;
+}
+
 function scoreAndFilterResults(
   raw: InternshipSearchResult[],
-  options: SearchOptions,
-  effectiveQuery: string,
-  queryTerms: string[],
-  profileSignals: ProfileSignal[],
-  profileLocations: string[],
-  modalityPreference: InternshipSearchResult['modality'] | null = null,
+  context: ScoringContext,
 ): ScoredInternshipSearchResult[] {
+  const {
+    options,
+    query: effectiveQuery,
+    queryTerms,
+    profileSignals,
+    profileLocations,
+    modalityPreference = null,
+  } = context;
   const focused = isFocusedRoleSearch(effectiveQuery);
   const scored: ScoredInternshipSearchResult[] = [];
   for (const result of raw) {
@@ -6191,15 +6175,15 @@ export async function searchInternshipsDetailed(
 
       const diagnostics = sourceRuns.map((entry) => entry.diagnostic);
       let raw = sourceRuns.flatMap((entry) => entry.results);
-      let scored = scoreAndFilterResults(
-        raw,
-        effective,
-        effectiveQuery,
+      const scoring: ScoringContext = {
+        options: effective,
+        query: effectiveQuery,
         queryTerms,
         profileSignals,
         profileLocations,
         modalityPreference,
-      );
+      };
+      let scored = scoreAndFilterResults(raw, scoring);
 
       if (shouldUseTheirStackBoost(effectiveQuery, effective.company, scored.length)) {
         if (remainingRunTime() > BOOST_MIN_REMAINING_MS) {
@@ -6209,15 +6193,7 @@ export async function searchInternshipsDetailed(
           diagnostics.push(boost.diagnostic);
           if (boost.results.length > 0) {
             raw = [...raw, ...boost.results];
-            scored = scoreAndFilterResults(
-              raw,
-              effective,
-              effectiveQuery,
-              queryTerms,
-              profileSignals,
-              profileLocations,
-              modalityPreference,
-            );
+            scored = scoreAndFilterResults(raw, scoring);
           }
         } else {
           diagnostics.push({
@@ -6261,20 +6237,25 @@ export const __testing = {
   hasFullTimeCareerSignal,
   inferModality,
   scoreAndFilterResults: (raw: InternshipSearchResult[], options: SearchOptions) =>
-    scoreAndFilterResults(raw, options, options.query, roleMatchTermsFor(options.query), [], []),
+    scoreAndFilterResults(raw, {
+      options,
+      query: options.query,
+      queryTerms: roleMatchTermsFor(options.query),
+      profileSignals: [],
+      profileLocations: [],
+    }),
   /** Same interpretation, filtering, dedupe and ordering the live search applies, minus provider calls. */
   filterLikeSearch: (raw: InternshipSearchResult[], options: SearchOptions) => {
     const { effective, modalityPreference } = deriveEffectiveSearch(options);
     const effectiveQuery = effective.query.trim() || 'internship';
-    const scored = scoreAndFilterResults(
-      raw,
-      effective,
-      effectiveQuery,
-      roleMatchTermsFor(effectiveQuery),
-      [],
-      [],
+    const scored = scoreAndFilterResults(raw, {
+      options: effective,
+      query: effectiveQuery,
+      queryTerms: roleMatchTermsFor(effectiveQuery),
+      profileSignals: [],
+      profileLocations: [],
       modalityPreference,
-    );
+    });
     return sortResults(dedupe(scored), effective.sort);
   },
 };

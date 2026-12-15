@@ -424,3 +424,28 @@ describe('retired provider labels', () => {
     expect(parsed.success).toBe(true);
   });
 });
+
+describe('worldwide location words', () => {
+  it('treats "international" and "outside US" like "worldwide"', () => {
+    const raw = [
+      listing({ id: 'ca', title: 'Software Engineer Intern', location: 'Toronto, ON, Canada' }),
+      listing({
+        id: 'us',
+        company: 'Globex',
+        title: 'Software Engineer Intern',
+        location: 'Austin, TX',
+        applyUrl: 'https://boards.greenhouse.io/globex/jobs/456',
+      }),
+    ];
+    const ids = (location: string | null, includeNonUs?: boolean) =>
+      m.__testing
+        .filterLikeSearch(raw, { query: 'software engineering', location, includeNonUs })
+        .map((r) => r.id);
+    expect(ids('worldwide')).toHaveLength(2);
+    expect(ids('international')).toEqual(ids('worldwide'));
+    expect(ids('outside US')).toEqual(ids('worldwide'));
+    // What the search route sends once it recognises the word: no location, non-US included.
+    expect(ids(null, true)).toEqual(ids('international'));
+    expect(m.isWorldwideLocationFilter('International')).toBe(true);
+  });
+});

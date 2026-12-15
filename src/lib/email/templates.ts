@@ -27,8 +27,8 @@ export interface RenderEmailOptions {
 }
 
 /** Escape a value for safe interpolation into an HTML attribute or text node. */
-export function escapeHtml(value: string): string {
-  return value
+export function escapeHtml(value: unknown): string {
+  return String(value)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
