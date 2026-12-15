@@ -2,8 +2,8 @@
 //
 // Shared schemas for OpenAI-compatible AI calls. Safe to import from client
 // components: this file has no server-only imports and does not expose secrets
-// or any LLM SDK. The public /api/ai/chat route validates request bodies with
-// chatRequestSchema; the server-only client adds vision/structured helpers.
+// or any LLM SDK. The server-only client (src/lib/ai/client.ts) uses the
+// message shape for structured JSON calls.
 
 import { z } from 'zod';
 
@@ -12,11 +12,4 @@ export const chatMessageSchema = z.object({
   content: z.string().min(1),
 });
 
-export const chatRequestSchema = z.object({
-  messages: z.array(chatMessageSchema).min(1).max(50),
-  model: z.string().min(1).optional(),
-  task: z.string().min(1).optional(),
-});
-
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
-export type ChatRequest = z.infer<typeof chatRequestSchema>;
