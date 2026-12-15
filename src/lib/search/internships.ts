@@ -15,6 +15,7 @@ import {
   failureKindForStatus,
   markSourceNotConfigured,
   markSourceUsed,
+  providerSecret,
   recordFailure,
   remainingRunTime,
   runLimited,
@@ -4348,8 +4349,8 @@ async function searchAdzuna(
   company?: string | null,
   season?: SearchOptions['season'],
 ): Promise<InternshipSearchResult[]> {
-  const appId = process.env.ADZUNA_APP_ID;
-  const appKey = process.env.ADZUNA_APP_KEY;
+  const appId = providerSecret('ADZUNA_APP_ID');
+  const appKey = providerSecret('ADZUNA_APP_KEY');
   if (!appId || !appKey) {
     markSourceNotConfigured();
     return [];
@@ -4621,7 +4622,8 @@ async function searchGoogleJobs(
   company?: string | null,
   season?: SearchOptions['season'],
 ): Promise<InternshipSearchResult[]> {
-  if (!process.env.SERPAPI_API_KEY) {
+  const serpApiKey = providerSecret('SERPAPI_API_KEY');
+  if (!serpApiKey) {
     markSourceNotConfigured();
     return [];
   }
@@ -4634,7 +4636,7 @@ async function searchGoogleJobs(
   const boardQuery = `${normalizeQuery(query, company, season)} (${sites.map((site) => `site:${site}`).join(' OR ')})`;
   const params = new URLSearchParams({
     engine: 'google_jobs',
-    api_key: process.env.SERPAPI_API_KEY,
+    api_key: serpApiKey,
     q: boardQuery,
     hl: 'en',
     gl: 'us',
@@ -4753,7 +4755,7 @@ async function searchJSearch(
   company?: string | null,
   season?: SearchOptions['season'],
 ): Promise<InternshipSearchResult[]> {
-  const apiKey = process.env.JSEARCH_API_KEY;
+  const apiKey = providerSecret('JSEARCH_API_KEY');
   if (!apiKey) {
     markSourceNotConfigured();
     return [];
@@ -4801,7 +4803,7 @@ async function searchBrightDataGoogleJobs(
   company?: string | null,
   season?: SearchOptions['season'],
 ): Promise<InternshipSearchResult[]> {
-  const apiKey = process.env.BRIGHTDATA_API_KEY;
+  const apiKey = providerSecret('BRIGHTDATA_API_KEY');
   if (!apiKey) {
     markSourceNotConfigured();
     return [];
@@ -4901,7 +4903,7 @@ async function searchTheirStack(
   location?: string | null,
   company?: string | null,
 ): Promise<InternshipSearchResult[]> {
-  const apiKey = process.env.THEIRSTACK_API_KEY;
+  const apiKey = providerSecret('THEIRSTACK_API_KEY');
   if (!apiKey) {
     markSourceNotConfigured();
     return [];
@@ -4941,7 +4943,8 @@ async function searchWebResults(
   company?: string | null,
   season?: SearchOptions['season'],
 ): Promise<InternshipSearchResult[]> {
-  if (!process.env.SERPAPI_API_KEY) {
+  const serpApiKey = providerSecret('SERPAPI_API_KEY');
+  if (!serpApiKey) {
     markSourceNotConfigured();
     return [];
   }
@@ -4958,7 +4961,7 @@ async function searchWebResults(
   const q = `${normalizeQuery(query, company, season)}${locationQuery} (internship OR intern OR co-op) (${siteQuery})`;
   const params = new URLSearchParams({
     engine: 'google',
-    api_key: process.env.SERPAPI_API_KEY,
+    api_key: serpApiKey,
     q,
     num: '20',
     hl: 'en',
@@ -5093,14 +5096,15 @@ async function searchSerpApiSocialWebResults(
   company?: string | null,
   season?: SearchOptions['season'],
 ): Promise<InternshipSearchResult[]> {
-  if (!process.env.SERPAPI_API_KEY) {
+  const serpApiKey = providerSecret('SERPAPI_API_KEY');
+  if (!serpApiKey) {
     markSourceNotConfigured();
     return [];
   }
 
   const params = new URLSearchParams({
     engine: 'google',
-    api_key: process.env.SERPAPI_API_KEY,
+    api_key: serpApiKey,
     q: socialWebSearchQuery(query, location, company, season),
     num: '20',
     hl: 'en',
@@ -5127,7 +5131,7 @@ async function searchBrightDataSocialWebResults(
   company?: string | null,
   season?: SearchOptions['season'],
 ): Promise<InternshipSearchResult[]> {
-  const apiKey = process.env.BRIGHTDATA_API_KEY;
+  const apiKey = providerSecret('BRIGHTDATA_API_KEY');
   if (!apiKey) {
     markSourceNotConfigured();
     return [];

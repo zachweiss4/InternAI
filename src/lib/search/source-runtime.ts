@@ -36,6 +36,8 @@ export interface SourceDiagnostic {
   durationMs: number;
   /** Best-effort sources (speculative crawls) do not make a search "partial". */
   bestEffort?: boolean;
+  /** Short, redacted provider message for a rejected key or exhausted quota. */
+  detail?: string;
 }
 
 interface SourceState {
@@ -44,6 +46,7 @@ interface SourceState {
   failed: number;
   failures: Record<FailureKind, number>;
   notConfigured: boolean;
+  detail?: string;
 }
 
 class Limiter {
@@ -162,6 +165,54 @@ export function recordFailure(kind: FailureKind): void {
   source.failures[kind] += 1;
 }
 
+/**
+ * Reads a provider secret from the environment, tolerating the two common
+ * dashboard paste mistakes: surrounding whitespace/newlines and wrapping quotes
+ * (copied from a `.env` line such as KEY="abc").  Returns undefined when empty.
+ */
+export function providerSecret(name: string): string | undefined {
+  let value = process.env[name]?.trim();
+  if (!value) return undefined;
+  const quoted = /^(['"`])([\s\S]*)\1$/.exec(value);
+  if (quoted) value = quoted[2]?.trim() ?? '';
+  return value || undefined;
+}
+
+/**
+ * A short provider error message safe to return to browsers: long token-like
+ * strings (keys, ids) and URL query strings are removed.
+ */
+export function redactProviderMessage(text: string): string | undefined {
+  let message = text;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (parsed && typeof parsed === 'object') {
+      const record = parsed as Record<string, unknown>;
+      const candidate = record.error ?? record.message ?? record.detail ?? record.errors;
+      if (typeof candidate === 'string') message = candidate;
+      else if (candidate && typeof candidate === 'object') {
+        const nested = (candidate as Record<string, unknown>).message;
+        if (typeof nested === 'string') message = nested;
+      }
+    }
+  } catch {
+    // not JSON: use the raw text
+  }
+  const cleaned = message
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\?[^\s"']*/g, '')
+    .replace(/[A-Za-z0-9_-]{24,}/g, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160);
+  return cleaned || undefined;
+}
+
+function recordFailureDetail(detail: string | undefined): void {
+  const source = currentSource();
+  if (source && detail && !source.detail) source.detail = detail;
+}
+
 export function failureKindForStatus(status: number): FailureKind {
   if (status === 401 || status === 403) return 'auth';
   if (status === 402 || status === 429) return 'quota';
@@ -211,8 +262,16 @@ export async function trackedFetchText(
           await res.body?.cancel().catch(() => undefined);
           return null;
         }
-        recordFailure(failureKindForStatus(res.status));
-        await res.body?.cancel().catch(() => undefined);
+        const kind = failureKindForStatus(res.status);
+        recordFailure(kind);
+        if (kind === 'auth' || kind === 'quota') {
+          const body = await res.text().catch(() => '');
+          recordFailureDetail(
+            `HTTP ${res.status}: ${redactProviderMessage(body.slice(0, 2000)) ?? ''}`.trim(),
+          );
+        } else {
+          await res.body?.cancel().catch(() => undefined);
+        }
         return null;
       }
       // The same signal covers body consumption, so a stalled body cannot hang the search.
@@ -337,6 +396,7 @@ export async function runSource<T>(
       failedRequests: state.failed,
       durationMs: Date.now() - started,
       ...(options.bestEffort ? { bestEffort: true } : {}),
+      ...(state.detail ? { detail: state.detail } : {}),
     },
   };
 }

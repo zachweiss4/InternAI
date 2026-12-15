@@ -64,6 +64,7 @@ export const SourceDiagnosticSchema = z.object({
   failedRequests: z.number(),
   durationMs: z.number(),
   bestEffort: z.boolean().optional(),
+  detail: z.string().optional(),
 });
 
 export const SearchDiagnosticsSchema = z.object({

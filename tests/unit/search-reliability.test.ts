@@ -23,6 +23,8 @@ vi.mock('node:https', () => ({
 
 import {
   createSearchRun,
+  providerSecret,
+  redactProviderMessage,
   runSource,
   summarizeDiagnostics,
   trackedFetchText,
@@ -41,6 +43,15 @@ beforeAll(async () => {
     }
     if (req.url === '/forbidden') {
       res.writeHead(403).end('no');
+      return;
+    }
+    if (req.url === '/invalid-key') {
+      res.writeHead(401, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          error:
+            'Invalid API key abcdef0123456789abcdef0123456789. See https://x.test/k?api_key=s3cret',
+        }),
+      );
       return;
     }
     if (req.url === '/quota') {
@@ -86,6 +97,32 @@ describe('source runtime', () => {
     expect(auth.diagnostic.status).toBe('auth');
     expect(quota.diagnostic.status).toBe('quota');
     expect(ok.diagnostic.status).toBe('empty');
+    expect(quota.diagnostic.detail).toBe('HTTP 429: slow down');
+    expect(ok.diagnostic.detail).toBeUndefined();
+  });
+
+  it('reports a redacted provider message for a rejected key', async () => {
+    const rejected = await runSource('Keyed', async () =>
+      (await trackedFetchText(`${baseUrl}/invalid-key`, {})) ? [1] : [],
+    );
+    expect(rejected.diagnostic.status).toBe('auth');
+    expect(rejected.diagnostic.detail).toBe(
+      'HTTP 401: Invalid API key [redacted]. See https://x.test/k',
+    );
+    expect(rejected.diagnostic.detail).not.toContain('s3cret');
+    expect(redactProviderMessage('{"message":"Forbidden"}')).toBe('Forbidden');
+  });
+
+  it('reads provider keys without pasted whitespace or wrapping quotes', () => {
+    vi.stubEnv('TEST_PROVIDER_KEY', '  "abc123"\n');
+    expect(providerSecret('TEST_PROVIDER_KEY')).toBe('abc123');
+    vi.stubEnv('TEST_PROVIDER_KEY', "'xyz'");
+    expect(providerSecret('TEST_PROVIDER_KEY')).toBe('xyz');
+    vi.stubEnv('TEST_PROVIDER_KEY', ' plain ');
+    expect(providerSecret('TEST_PROVIDER_KEY')).toBe('plain');
+    vi.stubEnv('TEST_PROVIDER_KEY', '""');
+    expect(providerSecret('TEST_PROVIDER_KEY')).toBeUndefined();
+    vi.unstubAllEnvs();
   });
 
   it('enforces the run deadline on a source that never settles and keeps finished sources', async () => {
