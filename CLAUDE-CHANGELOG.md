@@ -109,6 +109,7 @@ Documented policy (default "US" search):
 | `0ffff61` | Docs only | id 8553281988 | success |
 | `13718e9` | `providerSecret()` trims spaces/quotes from provider keys; `diagnostics.sources[].detail` carries a short redacted provider message | id 8553639433 | success |
 | `eb8d7db` | Google Jobs: drop the `site:` board filter and `num` (Google Jobs is its own vertical; the filter made every query return nothing); notes for every failed request | id 8579521995 | success |
+| `a69207c` | Bright Data is best-effort (its timeouts no longer mark a search partial) | id 8580828080 | success |
 | `60f2f95` | JSearch: read OpenWeb Ninja search-v2 answers (`data` is an object holding the jobs array, not an array) | id 8579636554 | success |
 
 Pushed straight to `main` (fast-forward from 27d5894; GitHub had no newer commits at either push). Branch `claude/search-quality` also exists with 1e01965; its Vercel preview is behind Vercel auth, so it was not tested.
@@ -136,12 +137,12 @@ Every run: `failedSources` empty; `unconfiguredSources` = Google Jobs, JSearch, 
 - Google Jobs: 9–20 results per search (was 0 at baseline).
 - JSearch: 11–23 per search (was 0). One request timed out once.
 - Web search / Social web (SerpAPI): about 8 each.
-- Bright Data: `HTTP 403: Access denied: zone_not_found`. The zone in the owner's account is not named `serp_api1`; set `BRIGHTDATA_SERP_ZONE` to the real zone name. Bright Data mostly duplicates Google Jobs via SerpAPI, so it is optional.
+- Bright Data: first `zone_not_found`. After the owner fixed the zone, every request timed out at 6.5 s. `a69207c` made it best-effort, so it can no longer mark a search partial. The owner then chose to turn it off (2026-12-15) and removed `BRIGHTDATA_API_KEY` from Vercel, because it duplicates Google Jobs via SerpAPI and waiting for it would slow every search. It now reports `not_configured`.
 - Adzuna: still no key (optional).
 - Known gap: some Google Jobs/JSearch apply links are aggregator pages (jobleads, dice, monster) when the employer link is missing.
 
 ## Rollback
-- `git revert 60f2f95 eb8d7db 13718e9 932a2e5 1e01965` and push (Vercel redeploys), or promote the previous deployment (27d5894) in Vercel. No data migration to undo; extra `posting:` rows in `JobAlertSentJob` are harmless (they only suppress re-sends) and age out after 180 days.
+- `git revert a69207c 60f2f95 eb8d7db 13718e9 932a2e5 1e01965` and push (Vercel redeploys), or promote the previous deployment (27d5894) in Vercel. No data migration to undo; extra `posting:` rows in `JobAlertSentJob` are harmless (they only suppress re-sends) and age out after 180 days.
 
 ## Remaining issues / known gaps
 - Coverage is not exhaustive and never will be. **Confirmed cause of the baseline gap:** in production, the Google Jobs (SerpAPI), JSearch, Bright Data, Social web and Web search keys are rejected with 401/403, and Adzuna has no key. They contribute nothing until the owner fixes those keys in Vercel; no code change is needed.
