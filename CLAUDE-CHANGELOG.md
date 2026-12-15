@@ -106,7 +106,10 @@ Documented policy (default "US" search):
 |---|---|---|---|
 | `1e01965` | Search overhaul (everything above) | id 8553029301, https://internai-vercel-ready-4tr64ab5t-z-weiss-projects.vercel.app, 2026-12-15 00:22 UTC | success |
 | `932a2e5` | Post-deploy latency/diagnostics fix (below) | id 8553194205, https://internai-vercel-ready-oz8di4t7x-z-weiss-projects.vercel.app, 2026-12-15 00:31 UTC | success |
-| (this docs commit) | Docs only | redeploys, no code change | |
+| `0ffff61` | Docs only | id 8553281988 | success |
+| `13718e9` | `providerSecret()` trims spaces/quotes from provider keys; `diagnostics.sources[].detail` carries a short redacted provider message | id 8553639433 | success |
+| `eb8d7db` | Google Jobs: drop the `site:` board filter and `num` (Google Jobs is its own vertical; the filter made every query return nothing); notes for every failed request | id 8579521995 | success |
+| `60f2f95` | JSearch: read OpenWeb Ninja search-v2 answers (`data` is an object holding the jobs array, not an array) | id 8579636554 | success |
 
 Pushed straight to `main` (fast-forward from 27d5894; GitHub had no newer commits at either push). Branch `claude/search-quality` also exists with 1e01965; its Vercel preview is behind Vercel auth, so it was not tested.
 
@@ -128,8 +131,17 @@ Production testing of 1e01965 found every search took **20–24 s** (baseline 6�
 
 Every run: `failedSources` empty; `unconfiguredSources` = Google Jobs, JSearch, Bright Data, Adzuna, Social web, Web search. Per-source (mechanical engineering): Company job boards ok 6,089 raw results in 2.6 s; Company career sites partial (39 of 86 requests failed); SimplifyJobs ok (12 matches, cache warm); Google Jobs/JSearch/Bright Data/Social web/Web search `auth` (keys rejected); Adzuna `not_configured`. Top mechanical results were mechanical/thermal/robotics/HVAC/manufacturing roles, all US (baseline: ~87 of 124 were software/data titles).
 
+## Provider keys (2026-12-15)
+`detail` showed the actual causes: SerpAPI "Invalid API key", JSearch "You are not subscribed to this API", Bright Data "Token expired". The owner replaced the keys in Vercel at about 20:00 UTC. After 60f2f95, 4 live searches (data analytics, mechanical engineering, marketing, software engineering) took 4.9–8.4 s, all with outcome `results`:
+- Google Jobs: 9–20 results per search (was 0 at baseline).
+- JSearch: 11–23 per search (was 0). One request timed out once.
+- Web search / Social web (SerpAPI): about 8 each.
+- Bright Data: `HTTP 403: Access denied: zone_not_found`. The zone in the owner's account is not named `serp_api1`; set `BRIGHTDATA_SERP_ZONE` to the real zone name. Bright Data mostly duplicates Google Jobs via SerpAPI, so it is optional.
+- Adzuna: still no key (optional).
+- Known gap: some Google Jobs/JSearch apply links are aggregator pages (jobleads, dice, monster) when the employer link is missing.
+
 ## Rollback
-- `git revert 932a2e5 1e01965` and push (Vercel redeploys), or promote the previous deployment (27d5894) in Vercel. No data migration to undo; extra `posting:` rows in `JobAlertSentJob` are harmless (they only suppress re-sends) and age out after 180 days.
+- `git revert 60f2f95 eb8d7db 13718e9 932a2e5 1e01965` and push (Vercel redeploys), or promote the previous deployment (27d5894) in Vercel. No data migration to undo; extra `posting:` rows in `JobAlertSentJob` are harmless (they only suppress re-sends) and age out after 180 days.
 
 ## Remaining issues / known gaps
 - Coverage is not exhaustive and never will be. **Confirmed cause of the baseline gap:** in production, the Google Jobs (SerpAPI), JSearch, Bright Data, Social web and Web search keys are rejected with 401/403, and Adzuna has no key. They contribute nothing until the owner fixes those keys in Vercel; no code change is needed.
