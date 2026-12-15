@@ -74,6 +74,8 @@ export interface InternshipSearchResult {
   relevance?: 'title' | 'related';
   /** Seasons/terms reported by a curated source (e.g. "Summer 2027"). */
   terms?: string[];
+  /** Set when the only apply link is a job board or aggregator (its site, e.g. "jobleads.com"). */
+  applyVia?: string;
 }
 
 type ScoredInternshipSearchResult = InternshipSearchResult & { matchScore: number };
@@ -4219,6 +4221,11 @@ function mergeDuplicate(
   ];
   return {
     ...chosen,
+    // The better apply link wins even when the other copy is the fuller card.
+    applyUrl:
+      applyLinkRank(other.applyUrl) < applyLinkRank(chosen.applyUrl)
+        ? other.applyUrl
+        : chosen.applyUrl,
     // Keep facts the representative lacks, but never invent new ones.
     postedAt: chosen.postedAt ?? other.postedAt,
     ...(chosen.salaryMin || chosen.salaryMax || !(other.salaryMin || other.salaryMax)
@@ -4273,7 +4280,11 @@ function dedupe(results: ScoredInternshipSearchResult[]): ScoredInternshipSearch
       merged.push(result);
     }
   }
-  return merged;
+  return merged.map((result) => {
+    const { applyVia: _stale, ...rest } = result;
+    const applyVia = applyViaFor(result.applyUrl);
+    return applyVia ? { ...rest, applyVia } : rest;
+  });
 }
 
 function sortResults(
@@ -4623,21 +4634,47 @@ function preferredApplyUrl(candidates: Array<string | undefined | null>): string
     (url): url is string =>
       Boolean(url) && isHttpUrl(url as string) && !isSearchPageUrl(url as string),
   );
-  const rank = (url: string) => {
-    if (isTemporarilyDisabledApplyUrl(url)) return 3;
+  return [...usable].sort((a, b) => applyLinkRank(a) - applyLinkRank(b))[0];
+}
+
+/**
+ * How good an apply link is: 0 employer or ATS page, 1 any other site,
+ * 2 a job board or aggregator, 3 a host whose links are currently not used.
+ */
+function applyLinkRank(url: string): 0 | 1 | 2 | 3 {
+  if (isTemporarilyDisabledApplyUrl(url)) return 3;
+  let host: string;
+  try {
+    host = new URL(url).hostname.replace(/^www\./, '').toLowerCase();
+  } catch {
+    return 3;
+  }
+  if (
+    hostMatches(host, COMPANY_CAREER_HOSTS) ||
+    host.startsWith('careers.') ||
+    host.startsWith('jobs.') ||
+    host.includes('myworkdayjobs')
+  ) {
+    return 0;
+  }
+  if (hostMatches(host, THIRD_PARTY_BOARD_HOSTS) || hostMatches(host, AGGREGATOR_HOSTS)) return 2;
+  return 1;
+}
+
+/** The job board or aggregator an apply link points at, or undefined for employer/other links. */
+function applyViaFor(url: string): string | undefined {
+  if (applyLinkRank(url) < 2) return undefined;
+  try {
     const host = new URL(url).hostname.replace(/^www\./, '').toLowerCase();
-    if (
-      hostMatches(host, COMPANY_CAREER_HOSTS) ||
-      host.startsWith('careers.') ||
-      host.startsWith('jobs.') ||
-      host.includes('myworkdayjobs')
-    ) {
-      return 0;
-    }
-    if (hostMatches(host, THIRD_PARTY_BOARD_HOSTS) || hostMatches(host, AGGREGATOR_HOSTS)) return 2;
-    return 1;
-  };
-  return [...usable].sort((a, b) => rank(a) - rank(b))[0];
+    const known = [
+      ...AGGREGATOR_HOSTS,
+      ...THIRD_PARTY_BOARD_HOSTS,
+      ...TEMPORARILY_DISABLED_RESULT_HOSTS,
+    ].find((domain) => host === domain || host.endsWith(`.${domain}`));
+    return known ?? host;
+  } catch {
+    return undefined;
+  }
 }
 
 const AGGREGATOR_HOSTS = [
@@ -4649,6 +4686,15 @@ const AGGREGATOR_HOSTS = [
   'careerbuilder.com',
   'adzuna.com',
   'builtin.com',
+  // Measured on production 2026-12-15: about 1 result in 8 linked to one of these.
+  'linkedin.com',
+  'jobleads.com',
+  'interninsider.me',
+  'vaia.com',
+  'bebee.com',
+  'jobilize.com',
+  'dice.com',
+  'lensa.com',
 ];
 
 function isHttpUrl(rawUrl: string): boolean {
@@ -4884,12 +4930,13 @@ async function searchWebResults(
       const title = result.title;
       if (!applyUrl || !title) return null;
       const description = stripHtml(result.snippet) ?? `Found from public web search.`;
-      const inferredCompany =
-        company?.trim() ||
-        inferEmployerFromUrl(applyUrl) ||
-        result.source ||
-        result.displayed_link ||
-        'Unknown company';
+      const inferredCompany = webResultEmployer({
+        applyUrl,
+        title,
+        siteName: result.source,
+        company,
+      });
+      if (!inferredCompany) return null;
       return {
         id: stableId('Web Search', applyUrl, title, inferredCompany),
         title,
@@ -4945,6 +4992,91 @@ function socialWebSearchQuery(
   return `${normalizeQuery(query, company, season)}${locationQuery} (internship OR intern OR co-op OR "summer analyst" OR "summer associate") (apply OR hiring OR "applications open" OR "now open" OR recruiting OR job OR position) (${siteQuery})`;
 }
 
+/** Sites that list other employers' jobs; their name is never the employer. */
+const JOB_SITE_HOSTS = [
+  ...AGGREGATOR_HOSTS,
+  ...THIRD_PARTY_BOARD_HOSTS,
+  ...TEMPORARILY_DISABLED_RESULT_HOSTS,
+  'wellfound.com',
+  'handshake.com',
+  'x.com',
+  'twitter.com',
+  'reddit.com',
+  'greenhouse.io',
+  'lever.co',
+  'ashbyhq.com',
+  'smartrecruiters.com',
+  'myworkdayjobs.com',
+  'workday.com',
+  'icims.com',
+  'workable.com',
+];
+
+const JOB_SITE_NAMES = new Set([
+  ...JOB_SITE_HOSTS.map((host) => host.split('.')[0] as string),
+  'handshake',
+  'publicweb',
+  'unknowncompany',
+]);
+
+/** True for "LinkedIn", "linkedin.com", "Built In" and other job-site names. */
+export function isJobSiteName(name: string): boolean {
+  const normalized = name
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/^www\./, '')
+    .replace(/\.(com|org|io|co|me|net)\b.*$/, '')
+    .replace(/[^a-z0-9]/g, '');
+  return normalized.length > 0 && JOB_SITE_NAMES.has(normalized);
+}
+
+/**
+ * Employer stated in a job-site listing title: "Acme hiring Data Intern in
+ * Austin, TX | LinkedIn" or "Data Intern at Acme | Wellfound".  Returns null
+ * when the title does not state one.
+ */
+export function employerFromListingTitle(title: string): string | null {
+  const clean = (value: string | undefined) => {
+    const name = value?.trim().replace(/\s+/g, ' ') ?? '';
+    return name.length >= 2 && name.length <= 60 && !isJobSiteName(name) ? name : null;
+  };
+  const hiring = title.match(/^(.{2,60}?)\s+(?:is\s+)?hiring\b/i);
+  if (hiring) return clean(hiring[1]);
+  // "… at Employer | Site": only trusted when a job-site name closes the title.
+  const at = title.match(/\bat\s+([^|•·–—]{2,60}?)\s*[|•·–—-]\s*([^|•·–—-]+)$/);
+  if (at && isJobSiteName(at[2] ?? '')) return clean(at[1]);
+  return null;
+}
+
+/**
+ * Employer for a web or social search result, from (in order) the person's
+ * company filter, the link's own site, the listing title, or the result's
+ * site name when the link is not on a job site.  Null when none states one.
+ */
+function webResultEmployer(input: {
+  applyUrl: string;
+  title: string;
+  siteName?: string;
+  company?: string | null;
+}): string | null {
+  const filtered = input.company?.trim();
+  if (filtered) return filtered;
+  const fromUrl = inferEmployerFromUrl(input.applyUrl);
+  if (fromUrl) return fromUrl;
+  const fromTitle = employerFromListingTitle(input.title);
+  if (fromTitle) return fromTitle;
+  let host = '';
+  try {
+    host = new URL(input.applyUrl).hostname.replace(/^www\./, '').toLowerCase();
+  } catch {
+    return null;
+  }
+  const siteName = input.siteName?.trim();
+  if (!siteName || hostMatches(host, JOB_SITE_HOSTS) || isJobSiteName(siteName)) return null;
+  return siteName;
+}
+
 function mapSocialWebResult(
   result: SocialOrganicResult,
   _location?: string | null,
@@ -4954,12 +5086,14 @@ function mapSocialWebResult(
   const title = result.title;
   if (!applyUrl || !title) return null;
   const description = stripHtml(result.snippet ?? result.description) ?? 'Found on the public web.';
-  const inferredCompany =
-    company?.trim() ||
-    inferEmployerFromUrl(applyUrl) ||
-    result.source ||
-    result.displayed_link ||
-    'Public web';
+  const inferredCompany = webResultEmployer({
+    applyUrl,
+    title,
+    siteName: result.source,
+    company,
+  });
+  // No employer stated anywhere: showing the site's name as the employer would be made up.
+  if (!inferredCompany) return null;
   return {
     id: stableId('Social Web', applyUrl, title, inferredCompany),
     title,
@@ -5206,7 +5340,10 @@ export function inferEmployerFromUrl(rawUrl: string): string | null {
 
     const workdayTenant = hostname.match(/^([a-z0-9_-]+)\.wd\d+\.myworkdayjobs\.com$/i)?.[1];
     const sharedBoardTenant =
-      hostname === 'jobs.ashbyhq.com' || hostname === 'jobs.lever.co'
+      hostname === 'jobs.ashbyhq.com' ||
+      hostname === 'jobs.lever.co' ||
+      hostname === 'boards.greenhouse.io' ||
+      hostname === 'job-boards.greenhouse.io'
         ? url.pathname.split('/').filter(Boolean)[0]
         : null;
     const tenant = workdayTenant ?? sharedBoardTenant;
@@ -6233,6 +6370,8 @@ export const __testing = {
   dedupe: (results: InternshipSearchResult[]) =>
     dedupe(results.map((result) => ({ ...result, matchScore: result.matchScore ?? 50 }))),
   generalQueryVariants,
+  mapSocialWebResult,
+  webResultEmployer,
   isActionablePosting,
   hasFullTimeCareerSignal,
   inferModality,

@@ -449,3 +449,139 @@ describe('worldwide location words', () => {
     expect(m.isWorldwideLocationFilter('International')).toBe(true);
   });
 });
+
+describe('employer names and apply links', () => {
+  it('reads the employer from a job-site listing title', () => {
+    expect(
+      m.employerFromListingTitle(
+        'Acme Robotics hiring Software Engineer Intern in Austin, TX | LinkedIn',
+      ),
+    ).toBe('Acme Robotics');
+    expect(m.employerFromListingTitle('Data Analyst Intern at Globex | Wellfound')).toBe('Globex');
+    expect(m.employerFromListingTitle('Software Engineer Intern | LinkedIn')).toBeNull();
+    expect(m.employerFromListingTitle('Intern at large - apply now')).toBeNull();
+  });
+
+  it('recognises job-site names so they are never shown as the employer', () => {
+    for (const name of [
+      'LinkedIn',
+      'linkedin.com',
+      'Indeed',
+      'Built In',
+      'Wellfound',
+      'Greenhouse',
+    ]) {
+      expect(m.isJobSiteName(name), name).toBe(true);
+    }
+    for (const name of ['Linde', 'Acme Robotics', 'X Development', 'Monster Energy']) {
+      expect(m.isJobSiteName(name), name).toBe(false);
+    }
+  });
+
+  it('drops a social result with no readable employer instead of naming the site', () => {
+    const map = m.__testing.mapSocialWebResult;
+    expect(
+      map({
+        title: 'Software Engineer Intern | LinkedIn',
+        link: 'https://www.linkedin.com/jobs/view/123',
+        source: 'LinkedIn',
+      }),
+    ).toBeNull();
+    expect(
+      map({
+        title: 'Acme Robotics hiring Software Engineer Intern in Austin, TX | LinkedIn',
+        link: 'https://www.linkedin.com/jobs/view/456',
+        source: 'LinkedIn',
+      })?.company,
+    ).toBe('Acme Robotics');
+    // A company filter is the person's own statement of the employer.
+    expect(
+      map(
+        {
+          title: 'Software Engineer Intern | LinkedIn',
+          link: 'https://www.linkedin.com/jobs/view/789',
+          source: 'LinkedIn',
+        },
+        null,
+        'Stripe',
+      )?.company,
+    ).toBe('Stripe');
+  });
+
+  it('names a web result after its employer site or board tenant, never the job site', () => {
+    const employer = m.__testing.webResultEmployer;
+    expect(
+      employer({
+        applyUrl: 'https://careers.initech.example/jobs/1',
+        title: 'Data Intern',
+        siteName: 'Initech',
+      }),
+    ).toBe('Initech');
+    expect(
+      employer({
+        applyUrl: 'https://wellfound.com/jobs/1',
+        title: 'Data Intern',
+        siteName: 'Wellfound',
+      }),
+    ).toBeNull();
+    expect(
+      employer({
+        applyUrl: 'https://boards.greenhouse.io/acmecorp/jobs/1',
+        title: 'Data Intern',
+        siteName: 'Greenhouse',
+      }),
+    ).toBe('Acmecorp');
+    expect(
+      employer({
+        applyUrl: 'https://wellfound.com/jobs/1',
+        title: 'Data Intern',
+        siteName: 'Wellfound',
+        company: 'Globex',
+      }),
+    ).toBe('Globex');
+  });
+
+  it('keeps the employer link when copies of a posting merge and labels aggregator-only links', () => {
+    const viaAggregator = listing({
+      id: 'agg',
+      source: 'Google Jobs',
+      applyUrl: 'https://www.jobleads.com/us/job/abc',
+      postedAt: new Date().toISOString(),
+    });
+    const direct = listing({ id: 'direct', applyUrl: 'https://boards.greenhouse.io/acme/jobs/1' });
+    const merged = m.__testing.dedupe([viaAggregator, direct]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.applyUrl).toBe('https://boards.greenhouse.io/acme/jobs/1');
+    expect(merged[0]?.applyVia).toBeUndefined();
+
+    // The fuller copy is the card, but the better link still wins.
+    const fullerAggregator = listing({
+      id: 'full',
+      company: 'Globex',
+      source: 'Google Jobs',
+      applyUrl: 'https://www.jobleads.com/us/job/def',
+      description: 'A detailed description of the internship and the team.',
+    });
+    const plainEmployerLink = listing({
+      id: 'plain',
+      company: 'Globex',
+      source: 'JSearch',
+      applyUrl: 'https://globex.example/positions/77',
+      postedAt: null,
+    });
+    const upgraded = m.__testing.dedupe([fullerAggregator, plainEmployerLink]);
+    expect(upgraded).toHaveLength(1);
+    expect(upgraded[0]?.applyUrl).toBe('https://globex.example/positions/77');
+    expect(upgraded[0]?.applyVia).toBeUndefined();
+
+    const alone = m.__testing.dedupe([
+      listing({
+        id: 'alone',
+        company: 'Initech',
+        source: 'JSearch',
+        applyUrl: 'https://us.bebee.com/job/xyz',
+      }),
+    ]);
+    expect(alone[0]?.applyVia).toBe('bebee.com');
+  });
+});
