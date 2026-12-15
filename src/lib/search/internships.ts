@@ -1214,6 +1214,23 @@ function includesNormalizedTerm(haystack: string, term: string): boolean {
   return containsNormalizedTerm(matchHaystack(haystack), term);
 }
 
+/**
+ * Small bounded memo for pure string functions on the per-result hot path.
+ * A broad search scores ~5,000 listings; without this, location
+ * classification and query-intent resolution dominated response time.
+ */
+function memoizeString<T>(fn: (value: string) => T, maxEntries = 5000): (value: string) => T {
+  const cache = new Map<string, T>();
+  return (value: string) => {
+    const hit = cache.get(value);
+    if (hit !== undefined || cache.has(value)) return hit as T;
+    const result = fn(value);
+    if (cache.size >= maxEntries) cache.clear();
+    cache.set(value, result);
+    return result;
+  };
+}
+
 function normalizeLocationText(text: string): string {
   return text
     .normalize('NFKD')
@@ -1222,10 +1239,6 @@ function normalizeLocationText(text: string): string {
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-}
-
-function locationTokens(text: string): Set<string> {
-  return new Set(normalizeLocationText(text).split(/\s+/).filter(Boolean));
 }
 
 function orderedLocationTokens(text: string): string[] {
@@ -1240,17 +1253,20 @@ function containsTokenSequence(tokens: string[], sequence: string[]): boolean {
   );
 }
 
-function containsLocationAlias(normalizedValue: string, alias: string): boolean {
+const normalizedAliasParts = memoizeString((alias: string) => {
   const normalizedAlias = normalizeLocationText(alias);
+  return { normalizedAlias, tokens: orderedLocationTokens(normalizedAlias) };
+}, 2000);
+const cachedOrderedLocationTokens = memoizeString(orderedLocationTokens);
+
+function containsLocationAlias(normalizedValue: string, alias: string): boolean {
+  const { normalizedAlias, tokens: aliasTokens } = normalizedAliasParts(alias);
   if (!normalizedAlias) return false;
-  const aliasTokens = orderedLocationTokens(normalizedAlias);
+  const valueTokens = cachedOrderedLocationTokens(normalizedValue);
   if (aliasTokens.length === 1 && normalizedAlias.length <= 2) {
-    return locationTokens(normalizedValue).has(normalizedAlias);
+    return valueTokens.includes(normalizedAlias);
   }
-  return (
-    normalizedValue === normalizedAlias ||
-    containsTokenSequence(orderedLocationTokens(normalizedValue), aliasTokens)
-  );
+  return normalizedValue === normalizedAlias || containsTokenSequence(valueTokens, aliasTokens);
 }
 
 function isUsLocationFilter(filter: string): boolean {
@@ -1614,7 +1630,9 @@ export function classifyLocationSegment(rawSegment: string): LocationClass {
  *   "Remote - Canada" / "Hybrid - Toronto, Canada": remote or hybrid work
  *   restricted to another country is not evidence that U.S. applicants qualify.
  */
-export function classifyLocation(location: string): LocationClass {
+export const classifyLocation = memoizeString(classifyLocationUncached);
+
+function classifyLocationUncached(location: string): LocationClass {
   const normalized = normalizeLocationText(location);
   if (!normalized) return 'unknown';
   const segments = splitLocationSegments(location);
@@ -2357,7 +2375,9 @@ function isBareProductQuery(normalizedQuery: string): boolean {
   return /^product(?:\s+(?:intern|interns|internship|internships))?$/.test(normalizedQuery);
 }
 
-function roleIntentsForQuery(query: string): RoleIntentDefinition[] {
+const roleIntentsForQuery = memoizeString(roleIntentsForQueryUncached, 500);
+
+function roleIntentsForQueryUncached(query: string): RoleIntentDefinition[] {
   const normalized = roleQueryText(query);
   if (!normalized || isGenericInternshipQuery(query)) return [];
   let intents = ROLE_INTENT_DEFINITIONS.filter((intent) =>
@@ -2406,7 +2426,9 @@ function interleave(lists: string[][]): string[] {
   return Array.from({ length }, (_, index) => lists.flatMap((list) => list[index] ?? [])).flat();
 }
 
-function roleIntentForQuery(query: string): CombinedRoleIntent | null {
+const roleIntentForQuery = memoizeString(roleIntentForQueryUncached, 500);
+
+function roleIntentForQueryUncached(query: string): CombinedRoleIntent | null {
   const intents = roleIntentsForQuery(query);
   if (intents.length === 0) return null;
   return {
@@ -5934,8 +5956,14 @@ async function searchSimplifyListings(
     season?: SearchOptions['season'];
   },
 ): Promise<InternshipSearchResult[]> {
-  const { listings, stale, fromCache } = await loadSimplifyListings();
-  if (fromCache || stale) markSourceUsed();
+  const load = await loadSimplifyListings();
+  if (load.state === 'pending') return []; // cold instance: reported as skipped
+  markSourceUsed();
+  if (load.state === 'failed') {
+    recordFailure('error');
+    return [];
+  }
+  const { listings } = load;
   const now = Date.now();
   const focused = isFocusedRoleSearch(query);
   const matches: InternshipSearchResult[] = [];

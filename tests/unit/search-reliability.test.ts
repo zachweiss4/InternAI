@@ -119,7 +119,23 @@ describe('source runtime', () => {
         0,
         false,
       ),
-    ).toMatchObject({ outcome: 'all_failed', unconfiguredSources: ['C'] });
+    ).toMatchObject({
+      outcome: 'all_failed',
+      failedSources: ['A'],
+      unconfiguredSources: ['B', 'C'],
+    });
+    // A rejected API key is a configuration problem, not a per-search outage:
+    // it is reported, but does not flag every search as partial.
+    expect(
+      summarizeDiagnostics(
+        [
+          { ...base, source: 'A', status: 'ok', results: 3 },
+          { ...base, source: 'Keyed', status: 'auth', failedRequests: 1 },
+        ],
+        3,
+        false,
+      ),
+    ).toMatchObject({ outcome: 'results', unconfiguredSources: ['Keyed'] });
     expect(
       summarizeDiagnostics(
         [{ ...base, source: 'A', status: 'timeout', failedRequests: 1 }],

@@ -138,6 +138,14 @@ export function markSourceNotConfigured(): void {
 }
 
 /** Count a lookup that needed no network call (e.g. an in-memory cached list). */
+/**
+ * Run work that must outlive the current search (e.g. a shared cache refresh)
+ * outside the run context, so the run's deadline and abort do not cancel it.
+ */
+export function runOutsideSearch<T>(fn: () => T): T {
+  return storage.exit(fn);
+}
+
 export function markSourceUsed(): void {
   recordRequest();
 }
@@ -340,14 +348,22 @@ export function summarizeDiagnostics(
   resultCount: number,
   aborted: boolean,
 ): { outcome: SearchOutcome; failedSources: string[]; unconfiguredSources: string[] } {
-  const failedStatuses: SourceStatus[] = ['error', 'timeout', 'auth', 'quota'];
+  // Transient failures make a search "partial".  A rejected key ('auth') is a
+  // configuration problem that repeats on every search, so, like a missing key,
+  // it is reported in unconfiguredSources (and in each source's status) rather
+  // than putting a "some sources failed" banner on every search.
+  const failedStatuses: SourceStatus[] = ['error', 'timeout', 'quota'];
+  const configurationStatuses: SourceStatus[] = ['not_configured', 'auth'];
   const primary = sources.filter(
-    (source) => !source.bestEffort && !['not_configured', 'skipped'].includes(source.status),
+    (source) =>
+      !source.bestEffort &&
+      source.status !== 'skipped' &&
+      !configurationStatuses.includes(source.status),
   );
   const failed = primary.filter((source) => failedStatuses.includes(source.status));
   const failedSources = failed.map((source) => source.source);
   const unconfiguredSources = sources
-    .filter((source) => source.status === 'not_configured')
+    .filter((source) => configurationStatuses.includes(source.status))
     .map((source) => source.source);
 
   if (primary.length > 0 && failed.length === primary.length) {

@@ -1,4 +1,4 @@
-import { recordFailure, trackedFetchText } from '@/lib/search/source-runtime';
+import { runOutsideSearch } from '@/lib/search/source-runtime';
 
 /**
  * SimplifyJobs public internship list (https://github.com/SimplifyJobs).
@@ -45,7 +45,9 @@ const LISTING_URLS = [
   'https://raw.githubusercontent.com/SimplifyJobs/Summer2026-Internships/dev/.github/scripts/listings.json',
 ];
 const TTL_MS = 2 * 60 * 60 * 1000;
-const FETCH_TIMEOUT_MS = 12_000;
+const FETCH_TIMEOUT_MS = 25_000;
+/** How long a search waits for a cold load before answering without this source. */
+export const SIMPLIFY_MAX_WAIT_MS = 4_000;
 
 let cache: { listings: SimplifyListing[]; fetchedAt: number } | null = null;
 let inflight: Promise<SimplifyListing[] | null> | null = null;
@@ -99,38 +101,70 @@ export function parseSimplifyListings(raw: unknown): SimplifyListing[] {
 
 async function fetchListings(): Promise<SimplifyListing[] | null> {
   for (const url of LISTING_URLS) {
-    const response = await trackedFetchText(
-      url,
-      { cache: 'no-store', headers: { accept: 'application/json' } },
-      { timeoutMs: FETCH_TIMEOUT_MS },
-    );
-    if (!response) continue;
     try {
-      const listings = parseSimplifyListings(JSON.parse(response.text));
+      const res = await fetch(url, {
+        cache: 'no-store',
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        continue;
+      }
+      const listings = parseSimplifyListings(JSON.parse(await res.text()));
       if (listings.length > 0) return listings;
     } catch {
-      recordFailure('error');
+      // Try the next URL; the caller reports the failure.
     }
   }
   return null;
 }
 
-/** Returns the cached list (refreshing when older than the TTL). */
+export type SimplifyLoad =
+  | { state: 'ready'; listings: SimplifyListing[]; stale: boolean }
+  | { state: 'pending' }
+  | { state: 'failed' };
+
+function startRefresh(): Promise<SimplifyListing[] | null> {
+  // The ~13 MB download is shared by every search on this instance and must
+  // not be cancelled when the search that started it finishes.
+  inflight ??= runOutsideSearch(() =>
+    fetchListings()
+      .then((fresh) => {
+        if (fresh) cache = { listings: fresh, fetchedAt: Date.now() };
+        return fresh;
+      })
+      .finally(() => {
+        inflight = null;
+      }),
+  );
+  return inflight;
+}
+
+/**
+ * Returns the cached list.  An expired copy is served immediately while it is
+ * refreshed in the background.  With no copy at all, waits at most
+ * `maxWaitMs` so a cold instance does not hold every search for the download.
+ */
 export async function loadSimplifyListings(
+  maxWaitMs = SIMPLIFY_MAX_WAIT_MS,
   now = Date.now(),
-): Promise<{ listings: SimplifyListing[]; stale: boolean; fromCache: boolean }> {
+): Promise<SimplifyLoad> {
   if (cache && now - cache.fetchedAt < TTL_MS) {
-    return { listings: cache.listings, stale: false, fromCache: true };
+    return { state: 'ready', listings: cache.listings, stale: false };
   }
-  inflight ??= fetchListings().finally(() => {
-    inflight = null;
-  });
-  const fresh = await inflight;
-  if (fresh) {
-    cache = { listings: fresh, fetchedAt: Date.now() };
-    return { listings: fresh, stale: false, fromCache: false };
-  }
-  return { listings: cache?.listings ?? [], stale: Boolean(cache), fromCache: Boolean(cache) };
+  const refresh = startRefresh();
+  if (cache) return { state: 'ready', listings: cache.listings, stale: true };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const waited = await Promise.race([
+    refresh,
+    new Promise<'pending'>((resolve) => {
+      timer = setTimeout(() => resolve('pending'), maxWaitMs);
+    }),
+  ]);
+  clearTimeout(timer);
+  if (waited === 'pending') return { state: 'pending' };
+  return waited ? { state: 'ready', listings: waited, stale: false } : { state: 'failed' };
 }
 
 /** Test hook. */
@@ -139,4 +173,5 @@ export function __setSimplifyCacheForTests(
   fetchedAt = Date.now(),
 ) {
   cache = listings ? { listings, fetchedAt } : null;
+  inflight = null;
 }
