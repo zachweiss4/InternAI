@@ -3,7 +3,9 @@
 Author: Claude (Opus 5.5), 2026-12-14. Base commit `27d5894` (identical to the supplied ZIP apart from CLAUDE-HANDOFF.md). Full per-change detail, baseline measurements and rollback are in `CLAUDE-CHANGELOG.md`.
 
 ## Production status (exact)
-**Not deployed.** The work is committed locally on `main` but could not be pushed: this session has no GitHub write access (`add_repo` returned "link your GitHub account"). internai.dev still serves 27d5894. A patch (`InternAI-claude-search.patch`, `git format-patch` against 27d5894) and a full source ZIP are provided alongside this file.
+**Deployed** to https://internai.dev at commit `932a2e5` (search overhaul `1e01965` + post-deploy latency fix `932a2e5`), Vercel production deployment 8553194205, CI `verify` green. Production after the fix: 6 test searches took 4.2–9.5 s (baseline 6–9 s), all `results`, no failed sources. Details, the post-deploy regression that was found and fixed, and rollback are in `CLAUDE-CHANGELOG.md`. A patch against 27d5894 and a source ZIP are provided alongside this file.
+
+**Owner action:** Google Jobs (SerpAPI), JSearch, Bright Data, Social web and Web search keys are rejected by their providers (401/403) and Adzuna has no key, so those sources add nothing. Fixing them in Vercel's environment variables is the biggest remaining coverage gain.
 
 ## What improved (evidence)
 Offline replay of 497 real listings that production returned for 26 queries on 2026-12-14 (`pnpm eval:search`, report in `tests/eval/latest-report.md`). "Precision" = rubric-relevant / (relevant + irrelevant) among returned results; ambiguous items excluded.
@@ -60,7 +62,7 @@ Other verified behaviour:
 6. **Alert dedupe without a migration**: a second key per posting in the existing table.
 
 ## Limitations, skipped or failed checks
-- Not deployed; no post-deploy production test (blocked on GitHub access).
+- First deploy (1e01965) made searches ~20 s; found by post-deploy testing and fixed in 932a2e5. Alert cron dry run not run (cron secret unavailable).
 - No live provider calls from this container (egress allow-list): keyed providers, Greenhouse/Lever/Workday etc. were exercised only through mocks and the production snapshot. Real provider behaviour after deploy must be checked via `diagnostics`.
 - Snapshot has no descriptions, and its apply URLs were reduced to host + synthetic posting path for transfer (`qh-`/`/jobs/<n>`), so URL-based checks in the replay are approximate.
 - Repository-wide lint was already failing at baseline (19 errors in unrelated files); not addressed.
@@ -70,6 +72,7 @@ Other verified behaviour:
 1. `src/lib/search/internships.ts` location section (`classifyLocationSegment`, `classifyLocation`) — the policy is the biggest behaviour change; check against real ATS formats you know.
 2. `roleIntentsForQuery` / `roleRelevanceForResult` and the intent vocabularies — look for over-narrow terms (mechanical recall) and any field the owner cares about that has no intent.
 3. `source-runtime.ts` — AsyncLocalStorage propagation through every provider path; confirm no provider bypasses `trackedFetch*` / `runLimited`.
-4. `api/cron/job-alerts/route.ts` — run `GET /api/cron/job-alerts?dryRun=1` with the cron secret against production after deploy before the next 08:00 UTC run.
-5. After deploy, run 5–10 searches and read `diagnostics.unconfiguredSources` / `failedSources` to decide whether JSearch/Adzuna/Google Jobs/Bright Data keys need fixing.
+4. `api/cron/job-alerts/route.ts` — run `GET /api/cron/job-alerts?dryRun=1` with the cron secret against production before the next 08:00 UTC run.
+5. Once the owner fixes provider keys, re-run searches and confirm those sources leave `unconfiguredSources`. Look at why "Company career sites" fails ~45% of requests.
+7. `simplify-listings.ts` cache: per-instance module memory; check memory use on Vercel.
 6. Re-run `pnpm eval:search` after any matcher change; refresh the snapshot periodically (method in CLAUDE-CHANGELOG.md).

@@ -93,7 +93,8 @@ Documented policy (default "US" search):
 - No dependency, Prisma schema, migration, environment-variable or `vercel.json` changes. `package.json` only gains the `eval:search` script.
 
 ## Tests and checks (final run, 2026-12-14)
-- `pnpm test`: 9 files, **95/95 passed** (52 baseline + 43 new: search-quality, salary-and-text, search-reliability, job-alerts-cron, updated location-filter).
+- After 932a2e5: `pnpm test` 10 files **98/98 passed** (adds search-performance), typecheck, `next build`, biome on changed files all pass; `pnpm eval:search` numbers unchanged.
+- `pnpm test` (1e01965): 9 files, **95/95 passed** (52 baseline + 43 new: search-quality, salary-and-text, search-reliability, job-alerts-cron, updated location-filter).
 - `pnpm typecheck`: passed.
 - `next build` with the CI environment (`SKIP_ENV_VALIDATION=1`, dummy DATABASE_URL etc.): passed.
 - `biome check` on every changed file: clean. (Repository-wide `biome check` already had 19 errors in unrelated files at baseline; untouched.)
@@ -101,17 +102,41 @@ Documented policy (default "US" search):
 - Browser (headless Chrome against `next start` with `/api/search` responses controlled by Playwright): success, partial, no matches, empty+partial, all failed (503), server timeout (504), client timeout (API never answers; panel after ~45 s), 402 paywall (exactly 1 request, no loop), stale response (slow first search does not overwrite a newer one). All behaved as intended.
 
 ## Commits / deployments
-- Local commit on `main` (see `git log`); **not pushed**: GitHub push access for this session is not linked (`add_repo` → "link your GitHub account"). Production is unchanged and still runs 27d5894.
+| Commit | What | Vercel production deployment | CI `verify` |
+|---|---|---|---|
+| `1e01965` | Search overhaul (everything above) | id 8553029301, https://internai-vercel-ready-4tr64ab5t-z-weiss-projects.vercel.app, 2026-12-15 00:22 UTC | success |
+| `932a2e5` | Post-deploy latency/diagnostics fix (below) | id 8553194205, https://internai-vercel-ready-oz8di4t7x-z-weiss-projects.vercel.app, 2026-12-15 00:31 UTC | success |
+| (this docs commit) | Docs only | redeploys, no code change | |
+
+Pushed straight to `main` (fast-forward from 27d5894; GitHub had no newer commits at either push). Branch `claude/search-quality` also exists with 1e01965; its Vercel preview is behind Vercel auth, so it was not tested.
+
+## Post-deploy finding and fix (`932a2e5`)
+Production testing of 1e01965 found every search took **20–24 s** (baseline 6–9 s) and every search reported `partial`:
+- ~5 s CPU scoring ~5,000 company-board results: `classifyLocation` re-normalised every alias per result, and query intents were recomputed per result. Fixed with a bounded memo (`memoizeString`) on `classifyLocation`, alias normalisation and `roleIntentsForQuery`/`roleIntentForQuery` (local profile: 5.2 s → 0.45 s). Regression test: `tests/unit/search-performance.test.ts`.
+- SimplifyJobs downloads a ~13 MB JSON; on a cold instance this took ~13 s inside the request. It now waits at most 4 s (`SIMPLIFY_MAX_WAIT_MS`), serves a stale copy while refreshing in the background, and the download runs outside the per-search run (`runOutsideSearch`) so the search deadline cannot cancel it. A cold instance reports SimplifyJobs as `skipped` for that one request.
+- Keyed providers answer 401/403 (`auth`). These are now reported in `diagnostics.unconfiguredSources` instead of marking every search `partial`.
+
+## Production verification (after 932a2e5, 2026-12-15 ~00:40 UTC, unauthenticated, no quota used)
+| Query | Results | Time | Outcome |
+|---|---:|---:|---|
+| software engineering | 251 | 6.4 s | results |
+| mechanical engineering | 15 | 4.7 s (4.4 s re-run) | results |
+| product management or data science | 256 | 4.8 s | results |
+| marketing | 84 | 4.2 s | results |
+| finance | 36 | 7.1 s | results |
+| software engineering (repeat) | 254 | 9.5 s | results |
+
+Every run: `failedSources` empty; `unconfiguredSources` = Google Jobs, JSearch, Bright Data, Adzuna, Social web, Web search. Per-source (mechanical engineering): Company job boards ok 6,089 raw results in 2.6 s; Company career sites partial (39 of 86 requests failed); SimplifyJobs ok (12 matches, cache warm); Google Jobs/JSearch/Bright Data/Social web/Web search `auth` (keys rejected); Adzuna `not_configured`. Top mechanical results were mechanical/thermal/robotics/HVAC/manufacturing roles, all US (baseline: ~87 of 124 were software/data titles).
 
 ## Rollback
-- Before deploy: nothing to roll back.
-- After deploy: `git revert <this commit>` and push (Vercel redeploys), or promote the previous deployment (27d5894) in Vercel. No data migration to undo; extra `posting:` rows in `JobAlertSentJob` are harmless (they only suppress re-sends) and age out after 180 days.
+- `git revert 932a2e5 1e01965` and push (Vercel redeploys), or promote the previous deployment (27d5894) in Vercel. No data migration to undo; extra `posting:` rows in `JobAlertSentJob` are harmless (they only suppress re-sends) and age out after 180 days.
 
 ## Remaining issues / known gaps
-- Coverage is not exhaustive and never will be; Google Jobs/JSearch/Adzuna/Bright Data appear to contribute nothing in production — after deploy, read `diagnostics.unconfiguredSources`/`failedSources` to see whether keys are missing or failing.
+- Coverage is not exhaustive and never will be. **Confirmed cause of the baseline gap:** in production, the Google Jobs (SerpAPI), JSearch, Bright Data, Social web and Web search keys are rejected with 401/403, and Adzuna has no key. They contribute nothing until the owner fixes those keys in Vercel; no code change is needed.
+- "Company career sites" has many failing requests per search (e.g. 39 of 86); not investigated.
 - Evaluation rubric is heuristic and written by the same author; descriptions were not captured, so description-only matches are under-counted. Mechanical-engineering recall in the replay pool is 33% (mostly rubric over-breadth: robotics/automotive/structural titles), data analytics 63%.
 - SimplifyJobs coverage is US-tech-centric (software, data, hardware, PM, quant).
-- Production verification after deploy not yet done.
+- Alert cron dry run (`GET /api/cron/job-alerts?dryRun=1` with the cron secret) not run: the secret is not available to Claude.
 
 ## How the evaluation snapshot was captured (to refresh it)
 From a browser that can reach internai.dev, `fetch('/api/search?q=…&limit=250', {credentials:'omit'})` for each query in `tests/eval/fixtures/production-snapshot-*.json` `rows`, collecting unique results into `corpus` as `[title, company, location, source, host, modality, salaryMin?, salaryMax?]` and per-query index lists. Apply URLs were reduced to their host because the transfer channel blocked query strings; the replay synthesises `https://<host>/jobs/<700000+i>`. Integrity was checked with a djb2 hash on both ends (`efcb3d6f`, 76,474 chars).
