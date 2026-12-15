@@ -46,7 +46,6 @@ export type InternshipSource =
   | 'Company Site'
   | 'Google Jobs'
   | 'JSearch'
-  | 'Bright Data'
   | 'TheirStack'
   | 'Social Web'
   | 'Web Search'
@@ -253,39 +252,6 @@ interface JSearchJob {
   job_max_salary?: number | null;
   job_salary_period?: string | null;
   work_arrangement?: string | null;
-}
-
-interface BrightDataJob {
-  title?: string;
-  job_title?: string;
-  company?: string;
-  company_name?: string;
-  employer_name?: string;
-  location?: string;
-  job_location?: string;
-  link?: string;
-  url?: string;
-  apply_link?: string;
-  job_apply_link?: string;
-  share_link?: string;
-  apply_options?: Array<{ link?: string; apply_link?: string; title?: string; publisher?: string }>;
-  description?: string;
-  snippet?: string;
-  date?: string;
-  posted_at?: string;
-  detected_extensions?: {
-    posted_at?: string;
-    salary?: string;
-  };
-  salary?: string;
-  job_id?: string;
-}
-
-interface BrightDataSerpResponse {
-  jobs?: BrightDataJob[];
-  jobs_results?: BrightDataJob[];
-  organic?: BrightDataJob[];
-  organic_results?: BrightDataJob[];
 }
 
 interface SerpOrganicResult {
@@ -854,7 +820,6 @@ const SOURCE_QUALITY: Record<InternshipSource, number> = {
   'Company Site': 19,
   'Google Jobs': 5,
   JSearch: 6,
-  'Bright Data': 7,
   TheirStack: 18,
   'Social Web': 1,
   'Web Search': -4,
@@ -1142,7 +1107,7 @@ async function fetchText(url: string): Promise<string | null> {
   return response.text;
 }
 
-/** POST JSON to a keyed provider API (JSearch, Bright Data, TheirStack). */
+/** POST JSON to a keyed provider API (JSearch, TheirStack). */
 async function postProviderJson<T>(
   url: string,
   body: unknown,
@@ -4230,7 +4195,6 @@ const AGGREGATOR_SOURCES = new Set<InternshipSource>([
   'Adzuna',
   'Google Jobs',
   'JSearch',
-  'Bright Data',
   'TheirStack',
   'Web Search',
   'Social Web',
@@ -4579,45 +4543,6 @@ export function mapJSearchJob(job: JSearchJob): InternshipSearchResult | null {
   };
 }
 
-function brightDataApplyUrl(job: BrightDataJob): string | undefined {
-  const options = [
-    ...(job.apply_options ?? []).flatMap((option) =>
-      [option.apply_link, option.link].filter((url): url is string => Boolean(url)),
-    ),
-    job.job_apply_link,
-    job.apply_link,
-    job.link,
-    job.url,
-    job.share_link,
-  ].filter((url): url is string => Boolean(url));
-  return preferredApplyUrl(options) ?? options[0];
-}
-
-export function mapBrightDataJob(job: BrightDataJob): InternshipSearchResult | null {
-  const title = stringValue(job.title) ?? stringValue(job.job_title);
-  const company =
-    stringValue(job.company_name) ?? stringValue(job.employer_name) ?? stringValue(job.company);
-  const applyUrl = brightDataApplyUrl(job);
-  if (!title || !company || !applyUrl) return null;
-
-  const salary = parseSalaryText(job.detected_extensions?.salary ?? job.salary);
-  const location = stringValue(job.location) ?? stringValue(job.job_location) ?? 'See posting';
-  const description = stripHtml(job.description ?? job.snippet);
-
-  return {
-    id: stableId('Bright Data', job.job_id ?? applyUrl, title, company),
-    title,
-    company,
-    location,
-    description,
-    applyUrl,
-    postedAt: normalizePostingDate(job.detected_extensions?.posted_at ?? job.posted_at ?? job.date),
-    ...salary,
-    modality: inferModality(`${title} ${location}`, description ?? ''),
-    source: 'Bright Data',
-  };
-}
-
 async function searchGoogleJobs(
   query: string,
   location?: string | null,
@@ -4827,47 +4752,6 @@ async function searchJSearch(
     noteSource(`${returned} returned, none usable (missing title, company or apply link)`);
   }
   return mapped;
-}
-
-function brightDataJobResults(payload: BrightDataSerpResponse): BrightDataJob[] {
-  return [
-    ...(payload.jobs ?? []),
-    ...(payload.jobs_results ?? []),
-    ...(payload.organic ?? []),
-    ...(payload.organic_results ?? []),
-  ];
-}
-
-async function searchBrightDataGoogleJobs(
-  query: string,
-  location?: string | null,
-  company?: string | null,
-  season?: SearchOptions['season'],
-): Promise<InternshipSearchResult[]> {
-  const apiKey = providerSecret('BRIGHTDATA_API_KEY');
-  if (!apiKey) {
-    markSourceNotConfigured();
-    return [];
-  }
-
-  const locationQuery = providerLocationFilter(location) ?? 'United States';
-  const zone = process.env.BRIGHTDATA_SERP_ZONE || 'serp_api1';
-  const searchUrl = new URL('https://www.google.com/search');
-  searchUrl.searchParams.set('q', `${normalizeQuery(query, company, season)} in ${locationQuery}`);
-  searchUrl.searchParams.set('ibp', 'htl;jobs');
-  searchUrl.searchParams.set('hl', 'en');
-  searchUrl.searchParams.set('gl', 'us');
-  searchUrl.searchParams.set('brd_json', '1');
-
-  const payload = await postProviderJson<BrightDataSerpResponse>(
-    'https://api.brightdata.com/request',
-    { zone, url: searchUrl.toString(), format: 'json', data_format: 'parsed' },
-    { authorization: `Bearer ${apiKey}` },
-  );
-  if (!payload) return [];
-  return brightDataJobResults(payload)
-    .map(mapBrightDataJob)
-    .filter((job): job is InternshipSearchResult => Boolean(job));
 }
 
 function theirStackCountryCode(location?: string | null): string | null {
@@ -5162,41 +5046,6 @@ async function searchSerpApiSocialWebResults(
     .filter((job) => socialWebResultMatches(job, queryTerms, company));
 }
 
-function brightDataOrganicResults(payload: BrightDataSerpResponse): SocialOrganicResult[] {
-  return [...(payload.organic ?? []), ...(payload.organic_results ?? [])];
-}
-
-async function searchBrightDataSocialWebResults(
-  query: string,
-  location?: string | null,
-  company?: string | null,
-  season?: SearchOptions['season'],
-): Promise<InternshipSearchResult[]> {
-  const apiKey = providerSecret('BRIGHTDATA_API_KEY');
-  if (!apiKey) {
-    markSourceNotConfigured();
-    return [];
-  }
-
-  const zone = process.env.BRIGHTDATA_SERP_ZONE || 'serp_api1';
-  const searchUrl = new URL('https://www.google.com/search');
-  searchUrl.searchParams.set('q', socialWebSearchQuery(query, location, company, season));
-  searchUrl.searchParams.set('hl', 'en');
-  searchUrl.searchParams.set('gl', 'us');
-
-  const payload = await postProviderJson<BrightDataSerpResponse>(
-    'https://api.brightdata.com/request',
-    { zone, url: searchUrl.toString(), format: 'json', data_format: 'parsed' },
-    { authorization: `Bearer ${apiKey}` },
-  );
-  if (!payload) return [];
-  const queryTerms = roleMatchTermsFor(query);
-  return brightDataOrganicResults(payload)
-    .map((result) => mapSocialWebResult(result, location, company))
-    .filter((job): job is InternshipSearchResult => Boolean(job))
-    .filter((job) => socialWebResultMatches(job, queryTerms, company));
-}
-
 async function searchSocialWebResults(
   query: string,
   location?: string | null,
@@ -5204,10 +5053,7 @@ async function searchSocialWebResults(
   season?: SearchOptions['season'],
 ): Promise<InternshipSearchResult[]> {
   if (!shouldSearchSocialWeb(query, company)) return [];
-  const serpResults = await searchSerpApiSocialWebResults(query, location, company, season);
-  return serpResults.length > 0
-    ? serpResults
-    : searchBrightDataSocialWebResults(query, location, company, season);
+  return searchSerpApiSocialWebResults(query, location, company, season);
 }
 
 function smartRecruitersLocation(posting: SmartRecruitersPosting): string {
@@ -6329,20 +6175,6 @@ export async function searchInternshipsDetailed(
               searchJSearch(query, providerLocation, effective.company, effective.season),
             ),
           ),
-        ),
-        // Bright Data duplicates Google Jobs (SerpAPI) and its parsed Google
-        // Jobs answer often takes longer than the request timeout, so it
-        // does not mark a search partial when it fails.
-        runSource(
-          'Bright Data',
-          () =>
-            searchBrightDataGoogleJobs(
-              primaryProviderQuery,
-              providerLocation,
-              effective.company,
-              effective.season,
-            ),
-          { bestEffort: true },
         ),
         runSource('Adzuna', () =>
           flat(

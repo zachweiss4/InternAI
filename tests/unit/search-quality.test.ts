@@ -410,3 +410,17 @@ describe('defects found by the offline replay of production results', () => {
     expect(m.classifyLocation('Austin, Texas, USA')).toBe('us');
   });
 });
+
+describe('retired provider labels', () => {
+  it('still accepts a saved job whose source is a retired provider label', async () => {
+    const { JobDataSchema } = await import('@/lib/contracts/saved');
+    const parsed = JobDataSchema.safeParse({
+      title: 'Data Intern',
+      company: 'Acme',
+      location: 'Austin, TX',
+      applyUrl: 'https://acme.example/jobs/1',
+      source: 'Bright Data',
+    });
+    expect(parsed.success).toBe(true);
+  });
+});

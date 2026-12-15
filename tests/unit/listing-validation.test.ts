@@ -10,7 +10,6 @@ let isActionablePosting: typeof import('@/lib/search/internships').isActionableP
 let isStaleInternshipResult: typeof import('@/lib/search/internships').isStaleInternshipResult;
 let isSpecificJobUrl: typeof import('@/lib/search/internships').isSpecificJobUrl;
 let inferEmployerFromUrl: typeof import('@/lib/search/internships').inferEmployerFromUrl;
-let mapBrightDataJob: typeof import('@/lib/search/internships').mapBrightDataJob;
 let mapJSearchJob: typeof import('@/lib/search/internships').mapJSearchJob;
 let jSearchJobsFrom: typeof import('@/lib/search/internships').jSearchJobsFrom;
 let mapTheirStackJob: typeof import('@/lib/search/internships').mapTheirStackJob;
@@ -28,7 +27,6 @@ beforeAll(async () => {
     isActionablePosting,
     isStaleInternshipResult,
     isSpecificJobUrl,
-    mapBrightDataJob,
     mapJSearchJob,
     jSearchJobsFrom,
     mapTheirStackJob,
@@ -245,36 +243,6 @@ describe('individual listing validation', () => {
       postedAt: '2026-07-10T00:00:00.000Z',
       modality: 'hybrid',
       source: 'JSearch',
-    });
-  });
-
-  it('maps Bright Data jobs with parsed salary and posted date', () => {
-    expect(
-      mapBrightDataJob({
-        job_id: 'bright-123',
-        title: 'Software Engineering Intern',
-        company_name: 'Example',
-        location: 'Seattle, WA',
-        apply_options: [
-          {
-            publisher: 'Example Careers',
-            apply_link: 'https://careers.example.com/jobs/swe-intern',
-          },
-        ],
-        description: 'Build software as part of a student internship program.',
-        detected_extensions: {
-          posted_at: '2 days ago',
-          salary: '$25 - $40 an hour',
-        },
-      }),
-    ).toMatchObject({
-      title: 'Software Engineering Intern',
-      company: 'Example',
-      location: 'Seattle, WA',
-      applyUrl: 'https://careers.example.com/jobs/swe-intern',
-      salaryMin: 25,
-      salaryMax: 40,
-      source: 'Bright Data',
     });
   });
 
