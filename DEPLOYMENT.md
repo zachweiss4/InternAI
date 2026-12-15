@@ -113,7 +113,6 @@ from that address.
 The repo includes Vercel cron routes in `vercel.json`:
 
 - `/api/cron/application-reminders` daily at 9 AM UTC
-- `/api/cron/weekly-digest` Mondays at 8 AM UTC
 - `/api/cron/job-alerts` daily at 8 AM UTC
 
 If `CRON_SECRET` is set, manual tests need the header:
