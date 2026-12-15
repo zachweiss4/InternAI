@@ -33,7 +33,6 @@ I built InternAI because as someone who was trying to find an internship I found
 - Better Auth
 - Stripe
 - Resend
-- Vercel Blob
 - Tailwind CSS
 - Biome
 - Vitest
@@ -92,7 +91,6 @@ ADZUNA_APP_KEY=
 SERPAPI_API_KEY=
 THEIRSTACK_API_KEY=
 OPENAI_API_KEY=
-BLOB_READ_WRITE_TOKEN=
 RESEND_API_KEY=
 RESEND_FROM=
 STRIPE_SECRET_KEY=

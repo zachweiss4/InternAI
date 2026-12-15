@@ -1,4 +1,5 @@
-// User-owned upload route. On Vercel it stores files in Vercel Blob.
+// Resume upload route. Extracts the text from a PDF or DOCX and returns it;
+// the file itself is not stored anywhere.
 import 'server-only';
 import { NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/require-auth';
@@ -60,42 +61,10 @@ export async function POST(req: Request) {
 
   const buffer = Buffer.from(await file.arrayBuffer());
 
-  if (!process.env.BLOB_READ_WRITE_TOKEN) {
-    try {
-      const text = await extractText(buffer, ext);
-      return NextResponse.json({
-        url: null,
-        text,
-        filename: file.name,
-        size: file.size,
-        mimeType: file.type,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error(`[upload] local resume extraction failed: ${msg}`);
-      return NextResponse.json({ error: 'Could not extract resume text' }, { status: 500 });
-    }
-  }
-
   try {
-    const { put } = await import('@vercel/blob');
-    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '-');
-    const pathname = `resumes/${crypto.randomUUID()}-${safeName}`;
-    const blob = await put(pathname, file, {
-      access: 'public',
-      contentType: file.type,
-    });
-
-    let text = '';
-    try {
-      text = await extractText(buffer, ext);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error(`[upload] resume extraction after Blob upload failed: ${msg}`);
-    }
-
+    const text = await extractText(buffer, ext);
     return NextResponse.json({
-      url: blob.url,
+      url: null,
       text,
       filename: file.name,
       size: file.size,
@@ -103,19 +72,8 @@ export async function POST(req: Request) {
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    // biome-ignore lint/suspicious/noConsole: structured server-side error logging for Blob diagnostics
-    console.error(`[upload] Vercel Blob upload failed: ${msg}`);
-    try {
-      const text = await extractText(buffer, ext);
-      return NextResponse.json({
-        url: null,
-        text,
-        filename: file.name,
-        size: file.size,
-        mimeType: file.type,
-      });
-    } catch {
-      return NextResponse.json({ error: 'Upload service unavailable' }, { status: 502 });
-    }
+    // biome-ignore lint/suspicious/noConsole: server-side error logging for upload diagnostics
+    console.error(`[upload] resume extraction failed: ${msg}`);
+    return NextResponse.json({ error: 'Could not extract resume text' }, { status: 500 });
   }
 }

@@ -52,7 +52,6 @@ ADZUNA_APP_KEY=your-adzuna-app-key
 SERPAPI_API_KEY=your-serpapi-key
 THEIRSTACK_API_KEY=your-theirstack-api-key
 OPENAI_API_KEY=your-openai-api-key
-BLOB_READ_WRITE_TOKEN=your-vercel-blob-token
 RESEND_API_KEY=your-resend-api-key
 RESEND_FROM=InternAI <support@internai.dev>
 STRIPE_SECRET_KEY=sk_live_or_test_...
@@ -70,7 +69,6 @@ Sensitive variables:
 - `SERPAPI_API_KEY`
 - `THEIRSTACK_API_KEY`
 - `OPENAI_API_KEY`
-- `BLOB_READ_WRITE_TOKEN`
 - `RESEND_API_KEY`
 - `STRIPE_SECRET_KEY`
 - `CRON_SECRET`

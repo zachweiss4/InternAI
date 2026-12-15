@@ -93,7 +93,7 @@ export function ProfileIsland() {
   async function handleResumeFile(file: File) {
     setUploadingResume(true);
     try {
-      // Upload the file
+      // Send the file for text extraction; it is not stored.
       const uploadForm = new FormData();
       uploadForm.append('file', file);
 
@@ -107,21 +107,8 @@ export function ProfileIsland() {
         throw new Error(err.error || 'Upload failed');
       }
 
-      const uploadBody = (await uploadRes.json()) as { url?: string | null; text?: string };
-
-      let extractedText = uploadBody.text ?? '';
-      if (!extractedText && uploadBody.url) {
-        const extractionRes = await fetch('/api/upload/extract', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ fileUrl: uploadBody.url }),
-        });
-
-        if (extractionRes.ok) {
-          const { text } = await extractionRes.json();
-          extractedText = text;
-        }
-      }
+      const uploadBody = (await uploadRes.json()) as { text?: string };
+      const extractedText = uploadBody.text ?? '';
 
       setResumeFileName(file.name);
       form.setValue('resumeText', extractedText, { shouldDirty: true });
