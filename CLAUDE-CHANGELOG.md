@@ -167,6 +167,13 @@ Notes:
 - Still to ship from the plan: Task 12 (search requires sign-in), after the search improvements are verified on production.
 - Rollback: `git revert --no-commit 221a24a..<last cleanup commit> && git commit` and push, or promote the `221a24a` deployment in Vercel. `BLOB_READ_WRITE_TOKEN` and `BRIGHTDATA_*` would need to be set again only if those features were wanted back.
 
+### Cleanup deployed and verified (2026-12-15 ~23:40 UTC)
+`574d1ef` on `main`: CI `verify` (typecheck, lint, test, build) success; Vercel production deployment 8584354575 success. Checked unauthenticated from the owner's browser:
+- `/health` 200. `/api/search?q=data analytics` 200 in 7.7 s (first search after the deploy), 285 results, outcome `results`, no failed sources. Sources: Company job boards ok, SimplifyJobs ok (250), Google Jobs ok (10), JSearch ok (30), Social web ok (8), Web search ok (8), Company career sites and Company site pages partial (as before), Adzuna not configured. Bright Data no longer appears.
+- GET `/example`, `/api/example`, `/api/ai/chat`, `/api/stripe-billing/verify`, `/api/cron/weekly-digest` all 404. `/api/upload` POST 401 and `/api/cron/job-alerts` 401 (still protected).
+- POST to the deleted routes (`/api/ai/chat`, `/api/pdf/document`, `/api/upload/extract`) returns the site's HTML "not found" page with status 200, exactly as a POST to a made-up path does. The routes are gone; the 200 status on POST to unknown paths is existing site behavior, not changed here.
+- Not verified by Claude (needs a signed-in person): a signed-in search, and a PDF/DOCX resume upload on the profile page, including a scanned PDF (should show "No readable text found").
+
 ## Rollback
 - `git revert a69207c 60f2f95 eb8d7db 13718e9 932a2e5 1e01965` and push (Vercel redeploys), or promote the previous deployment (27d5894) in Vercel. No data migration to undo; extra `posting:` rows in `JobAlertSentJob` are harmless (they only suppress re-sends) and age out after 180 days.
 
