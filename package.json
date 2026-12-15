@@ -22,7 +22,8 @@
     "db:migrate:deploy": "prisma migrate deploy",
     "db:studio": "prisma studio",
     "postinstall": "prisma generate",
-    "eval:search": "SKIP_ENV_VALIDATION=1 vitest run --config vitest.eval.config.ts"
+    "eval:search": "SKIP_ENV_VALIDATION=1 vitest run --config vitest.eval.config.ts",
+    "audit:unused": "pnpm dlx knip@5"
   },
   "dependencies": {
     "@hookform/resolvers": "5.4.0",

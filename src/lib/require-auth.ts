@@ -1,4 +1,4 @@
-// @:framework-owned - DO NOT EDIT. Code installed by /modules/better-auth. Drift = commit rejected.
+// @:framework-owned - DO NOT EDIT. Code installed by /modules/better-auth. No drift check runs in this repository.
 //
 // Server-side auth gate for any signed-in user (analogue of require-admin.ts).
 // Use in API route handlers serving per-user data, with every query scoped by

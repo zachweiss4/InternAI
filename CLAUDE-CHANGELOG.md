@@ -141,6 +141,31 @@ Every run: `failedSources` empty; `unconfiguredSources` = Google Jobs, JSearch, 
 - Adzuna: still no key (optional).
 - Known gap: some Google Jobs/JSearch apply links are aggregator pages (jobleads, dice, monster) when the employer link is missing.
 
+## Cleanup, 2026-12-15
+Plan: `docs/superpowers/plans/2026-12-15-codebase-cleanup.md` (design in `docs/superpowers/specs/`). Base `221a24a`. Net change for tasks 1–10: 65 files, 574 lines added, 3,219 removed (includes the 400-line design and plan documents). Search results are unchanged: after every task the offline replay (`pnpm eval:search`) left `tests/eval/latest-report.*` byte-identical, and typecheck, unit tests and a production build passed.
+
+| Task | Commit | What changed |
+|---|---|---|
+| 1 | `f8449b3` | Deleted 21 unused files (14 UI primitives, 5 components, `lib/ai/use-chat.ts`, `lib/stripe-links.ts`) and 11 unused packages. |
+| 2 | `d1705f7` | Deleted the template `/example` page and `/api/example`, `/api/example-secure`. |
+| 3 | `a8613c1` | Deleted the unused PDF module (`/api/pdf/document`, `pdf-lib`) and `/api/stripe-billing/verify`. `/api/payment/poll` is untouched. |
+| 4 | `6bc0ae6` | **Behavior change (owner-approved):** deleted `/api/ai/chat` (it relayed anyone's request to the site's AI key without sign-in) and `/api/ai/chat-guarded`. Resume analysis still uses `generateObject`. |
+| 5 | `b5c0a41` | Removed the Bright Data provider (already switched off by the owner). Saved jobs with that source label still parse (test added). |
+| 6 | `048e2a2` | Removed `lib/alerts/ensure-schema.ts`, which re-ran DDL that migrations `20260707000004`–`20260708000000` already apply. |
+| 7 | `ce6f32b` | **Behavior change (owner-approved):** `/api/upload` only extracts resume text; nothing is uploaded to Vercel Blob any more. A file whose text cannot be read now returns an error instead of empty text. Deleted `/api/upload/extract` and `@vercel/blob`. |
+| 8 | `f839296` | **Behavior change (owner-approved):** removed the weekly-digest cron (it needed Adzuna keys production does not have, so it sent nothing). `vercel.json` lists two crons. |
+| 9 | `ecfb083` | Deleted dead exports (`searchInternships`, `isUnverifiedLocation`, two example email templates, two `PaywallResponseSchema` copies). |
+| 10 | `1b7b578` | Merged duplicates: one `escapeHtml`, one worldwide-location check (the route now also recognises "international" and "outside US", which the library already treated the same way; test added), one Workday JSON helper, a `ScoringContext` object, one memo helper. |
+| 11 | this commit | Docs list each search key with its source (adds `JSEARCH_API_KEY`), lint is clean (0 errors) and runs in CI, `pnpm audit:unused` (knip) added, stale "Drift = commit rejected" headers reworded, home page component renamed. |
+
+Notes:
+- Tests: 101 before, 105 after (1 Bright Data test removed; 3 upload-route tests, 1 retired-label test, 1 worldwide-words test added).
+- `pnpm audit:unused` after the cleanup: no unused files; 61 unused exports remain (mostly search functions exported only for tests and unused parts of kept UI primitives); `tailwindcss` and `tw-animate-css` are reported unused but are loaded from CSS.
+- The "Drift" comment in two old migration files was left alone: editing an applied migration changes its checksum.
+- Existing data: no migration added or removed. Resume files uploaded to Vercel Blob before this change are not deleted by it.
+- Still to ship from the plan: Task 12 (search requires sign-in), after the search improvements are verified on production.
+- Rollback: `git revert --no-commit 221a24a..<last cleanup commit> && git commit` and push, or promote the `221a24a` deployment in Vercel. `BLOB_READ_WRITE_TOKEN` and `BRIGHTDATA_*` would need to be set again only if those features were wanted back.
+
 ## Rollback
 - `git revert a69207c 60f2f95 eb8d7db 13718e9 932a2e5 1e01965` and push (Vercel redeploys), or promote the previous deployment (27d5894) in Vercel. No data migration to undo; extra `posting:` rows in `JobAlertSentJob` are harmless (they only suppress re-sends) and age out after 180 days.
 

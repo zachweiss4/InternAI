@@ -1,4 +1,4 @@
-// @:framework-owned - DO NOT EDIT. Code installed by /modules/better-auth@0.3.0. Drift = commit rejected.
+// @:framework-owned - DO NOT EDIT. Code installed by /modules/better-auth@0.3.0. No drift check runs in this repository.
 //
 // better-auth React client (v1.6.x). Client-safe: NO server secrets, NO
 // server-only imports — safe to import from 'use client' components. baseURL

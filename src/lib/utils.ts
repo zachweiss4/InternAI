@@ -1,4 +1,4 @@
-// @:framework-owned — DO NOT EDIT. Code installed by /template-next@0.3.0. Drift = commit rejected.
+// @:framework-owned — DO NOT EDIT. Code installed by /template-next@0.3.0. No drift check runs in this repository.
 //
 // shadcn standard cn() helper. Every shadcn primitive imports this.
 

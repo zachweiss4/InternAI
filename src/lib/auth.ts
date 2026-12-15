@@ -1,4 +1,4 @@
-// @:framework-owned - DO NOT EDIT. Code installed by /modules/better-auth@0.5.0. Drift = commit rejected.
+// @:framework-owned - DO NOT EDIT. Code installed by /modules/better-auth@0.5.0. No drift check runs in this repository.
 // Protected core (db/secret/baseURL, admin plugin) + owner-admin grant, composed with the app's
 // own databaseHooks. Configure auth in @/lib/auth-config (user-owned).
 

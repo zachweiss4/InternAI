@@ -1,4 +1,4 @@
-// @:framework-owned - DO NOT EDIT. Code installed by /modules/better-auth. Drift = commit rejected.
+// @:framework-owned - DO NOT EDIT. Code installed by /modules/better-auth. No drift check runs in this repository.
 //
 // Server-side admin gate. Admin = a better-auth user with role 'admin' (the admin
 // plugin in src/lib/auth.ts). Use at the TOP of an admin Server Component page:

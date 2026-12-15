@@ -1,0 +1,8 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "entry": [
+    "src/app/**/{page,layout,route,error,global-error,not-found,manifest,robots,sitemap,opengraph-image}.{ts,tsx}",
+    "tests/**/*.{test,eval}.ts"
+  ],
+  "project": ["src/**/*.{ts,tsx}", "tests/**/*.ts"]
+}

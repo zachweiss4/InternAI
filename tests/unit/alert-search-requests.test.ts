@@ -1,8 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  buildAlertSearchRequests,
-  hasAlertCriteria,
-} from '@/lib/alerts/search-requests';
+import { buildAlertSearchRequests, hasAlertCriteria } from '@/lib/alerts/search-requests';
 
 describe('alert search requests', () => {
   it('does not create a broad search for empty alerts', () => {

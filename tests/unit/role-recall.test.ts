@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+
 vi.mock('server-only', () => ({}));
+
 import { generalQueryVariants, roleMatchTermsFor } from '@/lib/search/internships';
 
 describe('role search recall', () => {

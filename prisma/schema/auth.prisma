@@ -1,4 +1,4 @@
-// @template:framework-owned - DO NOT EDIT. Code installed by template/modules/better-auth@0.3.0. Drift = commit rejected.
+// @template:framework-owned - DO NOT EDIT. Code installed by template/modules/better-auth@0.3.0. No drift check runs in this repository.
 //
 // better-auth (v1.6.x) core models for the Prisma adapter — verbatim shape
 // emitted by `npx @better-auth/cli generate`, plus admin plugin fields on

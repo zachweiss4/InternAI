@@ -86,10 +86,11 @@ BETTER_AUTH_URL=
 Recommended production variables:
 
 ```env
+SERPAPI_API_KEY=
+JSEARCH_API_KEY=
+THEIRSTACK_API_KEY=
 ADZUNA_APP_ID=
 ADZUNA_APP_KEY=
-SERPAPI_API_KEY=
-THEIRSTACK_API_KEY=
 OPENAI_API_KEY=
 RESEND_API_KEY=
 RESEND_FROM=
@@ -99,6 +100,15 @@ STRIPE_PREMIUM_PRICE_ID=
 CRON_SECRET=
 OWNER_EMAIL=
 ```
+
+Search keys and the source each one feeds (a source without a key is skipped):
+
+- `SERPAPI_API_KEY`: Google Jobs, Social web and Web search
+- `JSEARCH_API_KEY`: JSearch (OpenWeb Ninja)
+- `THEIRSTACK_API_KEY`: TheirStack, used only when a search comes back thin
+- `ADZUNA_APP_ID` and `ADZUNA_APP_KEY`: Adzuna
+
+Company job boards, company career sites and SimplifyJobs need no key.
 
 Do not commit `.env.local` or any real secrets. This repo only includes `.env.example`.
 

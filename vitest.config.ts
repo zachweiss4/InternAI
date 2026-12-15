@@ -1,4 +1,4 @@
-// @template:framework-owned — DO NOT EDIT. Code installed by template/template-next@0.3.0. Drift = commit rejected.
+// @template:framework-owned — DO NOT EDIT. Code installed by template/template-next@0.3.0. No drift check runs in this repository.
 //
 // Vitest covers unit tests on Zod schemas, API route handler validation
 // branches, and pure utilities. Browser-level verification runs engine-side

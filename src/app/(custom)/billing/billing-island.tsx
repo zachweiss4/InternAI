@@ -3,10 +3,10 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
+import { PromoCodeRedeemer } from '@/components/custom/promo-code-redeemer';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { PromoCodeRedeemer } from '@/components/custom/promo-code-redeemer';
 import { Separator } from '@/components/ui/separator';
 import { apiFetch } from '@/lib/api-client';
 import { type SubscriptionStatus, SubscriptionStatusSchema } from '@/lib/contracts/subscription';

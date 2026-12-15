@@ -1,4 +1,4 @@
-// @:framework-owned - DO NOT EDIT. Code installed by /modules/better-auth@0.2.0. Drift = commit rejected.
+// @:framework-owned - DO NOT EDIT. Code installed by /modules/better-auth@0.2.0. No drift check runs in this repository.
 //
 // better-auth catch-all route handler. Mounts EVERY better-auth endpoint
 // (sign-in, sign-up, sign-out, session, callbacks, ...) under /api/auth/*.

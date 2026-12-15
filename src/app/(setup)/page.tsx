@@ -1,5 +1,4 @@
-// @:user-owned - starter home served at /. Replace it in place, or delete
-// this route group before adding another page that resolves to /.
+// @:user-owned - the InternAI home page, served at /.
 
 import type { Metadata } from 'next';
 import { InternAICTA } from '@/app/(custom)/internai-cta';
@@ -29,7 +28,7 @@ export const metadata: Metadata = {
   },
 };
 
-export default function SetupPlaceholder() {
+export default function HomePage() {
   return (
     <main className="editorial-home">
       <InternAIThemeAtmosphere />

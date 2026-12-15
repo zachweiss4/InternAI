@@ -47,10 +47,11 @@ BETTER_AUTH_URL=https://YOUR_DOMAIN.vercel.app
 Recommended:
 
 ```env
+SERPAPI_API_KEY=your-serpapi-key
+JSEARCH_API_KEY=your-openweb-ninja-jsearch-key
+THEIRSTACK_API_KEY=your-theirstack-api-key
 ADZUNA_APP_ID=your-adzuna-app-id
 ADZUNA_APP_KEY=your-adzuna-app-key
-SERPAPI_API_KEY=your-serpapi-key
-THEIRSTACK_API_KEY=your-theirstack-api-key
 OPENAI_API_KEY=your-openai-api-key
 RESEND_API_KEY=your-resend-api-key
 RESEND_FROM=InternAI <support@internai.dev>
@@ -67,6 +68,7 @@ Sensitive variables:
 - `BETTER_AUTH_SECRET`
 - `ADZUNA_APP_KEY`
 - `SERPAPI_API_KEY`
+- `JSEARCH_API_KEY`
 - `THEIRSTACK_API_KEY`
 - `OPENAI_API_KEY`
 - `RESEND_API_KEY`

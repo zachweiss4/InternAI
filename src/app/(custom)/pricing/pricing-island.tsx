@@ -2,9 +2,9 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { PromoCodeRedeemer } from '@/components/custom/promo-code-redeemer';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { PromoCodeRedeemer } from '@/components/custom/promo-code-redeemer';
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { Separator } from '@/components/ui/separator';
 import { apiFetch } from '@/lib/api-client';
