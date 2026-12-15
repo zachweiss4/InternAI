@@ -15,8 +15,10 @@ import {
   failureKindForStatus,
   markSourceNotConfigured,
   markSourceUsed,
+  noteSource,
   providerSecret,
   recordFailure,
+  redactProviderMessage,
   remainingRunTime,
   runLimited,
   runSource,
@@ -4628,28 +4630,25 @@ async function searchGoogleJobs(
     return [];
   }
 
-  const companyEntries = selectedCompanyEntries(company);
-  const sites =
-    companyEntries.length > 0
-      ? companyEntries.flatMap((entry) => entry.domains)
-      : BOARD_SEARCH_SITES;
-  const boardQuery = `${normalizeQuery(query, company, season)} (${sites.map((site) => `site:${site}`).join(' OR ')})`;
+  // Google Jobs is its own vertical: web-search operators such as `site:`
+  // make it return nothing, and it has no `num` parameter (10 per page).
+  // Employer/ATS apply links are preferred below instead.
   const params = new URLSearchParams({
     engine: 'google_jobs',
     api_key: serpApiKey,
-    q: boardQuery,
+    q: normalizeQuery(query, company, season),
     hl: 'en',
     gl: 'us',
-    num: '20',
   });
   const providerLocation = providerLocationFilter(location);
   if (providerLocation) params.set('location', providerLocation);
 
-  const data = await fetchJson<{ jobs_results?: SerpApiJob[] }>(
+  const data = await fetchJson<{ jobs_results?: SerpApiJob[]; error?: string }>(
     `https://serpapi.com/search.json?${params.toString()}`,
   );
+  if (data?.error) noteSource(redactProviderMessage(data.error));
 
-  return (data?.jobs_results ?? []).flatMap((job): InternshipSearchResult[] => {
+  const mapped = (data?.jobs_results ?? []).flatMap((job): InternshipSearchResult[] => {
     const salary = parseSalaryText(job.detected_extensions?.salary);
     // Prefer an actual application page (employer/ATS first).  Google search
     // and share links are search pages, not postings, and are not used.
@@ -4677,6 +4676,11 @@ async function searchGoogleJobs(
       },
     ];
   });
+  const returned = data?.jobs_results?.length ?? 0;
+  if (returned > 0 && mapped.length === 0) {
+    noteSource(`${returned} returned, none had a usable apply link`);
+  }
+  return mapped;
 }
 
 /** Hosts whose links are search/listing pages rather than a specific posting. */
@@ -4783,9 +4787,23 @@ async function searchJSearch(
       },
     },
   );
-  return (payload?.data ?? [])
+  if (payload && !Array.isArray(payload.data)) {
+    const record = payload as Record<string, unknown>;
+    const message = typeof record.message === 'string' ? record.message : '';
+    noteSource(
+      redactProviderMessage(
+        `unexpected response (keys: ${Object.keys(record).slice(0, 8).join(', ')}) ${message}`,
+      ),
+    );
+  }
+  const mapped = (payload?.data ?? [])
     .map(mapJSearchJob)
     .filter((job): job is InternshipSearchResult => Boolean(job));
+  const returned = payload?.data?.length ?? 0;
+  if (returned > 0 && mapped.length === 0) {
+    noteSource(`${returned} returned, none usable (missing title, company or apply link)`);
+  }
+  return mapped;
 }
 
 function brightDataJobResults(payload: BrightDataSerpResponse): BrightDataJob[] {

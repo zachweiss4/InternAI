@@ -208,6 +208,11 @@ export function redactProviderMessage(text: string): string | undefined {
   return cleaned || undefined;
 }
 
+/** Attach a short, already-safe note to the current source (first note wins). */
+export function noteSource(detail: string | undefined): void {
+  recordFailureDetail(detail);
+}
+
 function recordFailureDetail(detail: string | undefined): void {
   const source = currentSource();
   if (source && detail && !source.detail) source.detail = detail;
@@ -262,23 +267,22 @@ export async function trackedFetchText(
           await res.body?.cancel().catch(() => undefined);
           return null;
         }
-        const kind = failureKindForStatus(res.status);
-        recordFailure(kind);
-        if (kind === 'auth' || kind === 'quota') {
-          const body = await res.text().catch(() => '');
-          recordFailureDetail(
-            `HTTP ${res.status}: ${redactProviderMessage(body.slice(0, 2000)) ?? ''}`.trim(),
-          );
-        } else {
-          await res.body?.cancel().catch(() => undefined);
-        }
+        recordFailure(failureKindForStatus(res.status));
+        const body = await res.text().catch(() => '');
+        recordFailureDetail(
+          `HTTP ${res.status}: ${redactProviderMessage(body.slice(0, 2000)) ?? ''}`.trim(),
+        );
         return null;
       }
       // The same signal covers body consumption, so a stalled body cannot hang the search.
       const text = await res.text();
       return { status: res.status, headers: res.headers, text };
     } catch (error) {
-      recordFailure(failureKindForError(error));
+      const kind = failureKindForError(error);
+      recordFailure(kind);
+      recordFailureDetail(
+        kind === 'timeout' ? 'request timed out' : redactProviderMessage(String(error)),
+      );
       return null;
     }
   };
