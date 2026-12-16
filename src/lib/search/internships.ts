@@ -5257,6 +5257,78 @@ export function isJobSiteName(name: string): boolean {
   return normalized.length > 0 && JOB_SITE_NAMES.has(normalized);
 }
 
+/** Words that open an announcement, a question or a list, never an employer's name. */
+const NOT_EMPLOYER_WORDS = new Set([
+  'we',
+  "we're",
+  'were',
+  'i',
+  "i'm",
+  'im',
+  'now',
+  'who',
+  "who's",
+  'whos',
+  'is',
+  'are',
+  'still',
+  'currently',
+  'actively',
+  'urgently',
+  'our',
+  'my',
+  'your',
+  'their',
+  'they',
+  "they're",
+  'you',
+  'this',
+  'these',
+  'those',
+  'top',
+  'best',
+  'companies',
+  'company',
+  'startups',
+  'employers',
+  'firms',
+  'recruiters',
+  'team',
+  'teams',
+  'anyone',
+  'someone',
+  'everyone',
+  'nobody',
+  'people',
+  'why',
+  'how',
+  'what',
+  'where',
+  'when',
+  'which',
+  'not',
+  'no',
+  'just',
+  'also',
+  'always',
+  'jobs',
+  'internships',
+  'interns',
+]);
+
+/**
+ * A captured phrase is taken as an employer only when it reads like a name:
+ * a few words, the first with a capital letter or digit, and none of the words
+ * that open "We're hiring", "Who is hiring?" or "Top 10 companies hiring".
+ */
+function looksLikeEmployerName(name: string): boolean {
+  if (/[?!:]/.test(name) || /\s-\s/.test(name)) return false;
+  const words = name.split(/\s+/);
+  if (words.length > 5) return false;
+  if (!/[A-Z0-9]/.test(words[0] ?? '')) return false;
+  return !words.some((word) => NOT_EMPLOYER_WORDS.has(word.toLowerCase().replace(/[.,]/g, '')));
+}
+
 /**
  * Employer stated in a job-site listing title: "Acme hiring Data Intern in
  * Austin, TX | LinkedIn" or "Data Intern at Acme | Wellfound".  Returns null
@@ -5265,7 +5337,12 @@ export function isJobSiteName(name: string): boolean {
 export function employerFromListingTitle(title: string): string | null {
   const clean = (value: string | undefined) => {
     const name = value?.trim().replace(/\s+/g, ' ') ?? '';
-    return name.length >= 2 && name.length <= 60 && !isJobSiteName(name) ? name : null;
+    return name.length >= 2 &&
+      name.length <= 60 &&
+      !isJobSiteName(name) &&
+      looksLikeEmployerName(name)
+      ? name
+      : null;
   };
   const hiring = title.match(/^(.{2,60}?)\s+(?:is\s+)?hiring\b/i);
   if (hiring) return clean(hiring[1]);
@@ -5572,7 +5649,11 @@ export function inferEmployerFromUrl(rawUrl: string): string | null {
       hostname === 'job-boards.greenhouse.io'
         ? url.pathname.split('/').filter(Boolean)[0]
         : null;
-    const tenant = workdayTenant ?? sharedBoardTenant;
+    // An embedded Greenhouse form names its board in ?for=, not in the path.
+    const tenant =
+      sharedBoardTenant === 'embed'
+        ? url.searchParams.get('for')
+        : (workdayTenant ?? sharedBoardTenant);
     if (!tenant) return null;
     return tenant
       .split(/[-_]+/)
@@ -6332,6 +6413,8 @@ interface ScoringContext {
 /** Lowest shown score a listing needs to appear in results. */
 const MIN_MATCH_SCORE = 28;
 
+let scoringPasses = 0;
+
 /** Each raw listing that passes the search's filters, paired with its scored copy. */
 function scoreCandidates(
   raw: InternshipSearchResult[],
@@ -6346,6 +6429,7 @@ function scoreCandidates(
     profileLocations,
     modalityPreference = null,
   } = context;
+  scoringPasses += 1;
   const focused = isFocusedRoleSearch(effectiveQuery);
   const scored: Array<{
     original: InternshipSearchResult;
@@ -6407,6 +6491,24 @@ function scoreAndFilterResults(
   return scoreCandidates(raw, context).map((entry) => entry.candidate);
 }
 
+/**
+ * One pass over the pool: the scored results to show, and every original that
+ * passes the search's non-personal filters whatever its score (what a repeat
+ * search needs to keep, since another caller's profile may score it higher).
+ */
+function scorePool(
+  raw: InternshipSearchResult[],
+  context: ScoringContext,
+): { scored: ScoredInternshipSearchResult[]; passing: InternshipSearchResult[] } {
+  const entries = scoreCandidates(raw, context, Number.NEGATIVE_INFINITY);
+  return {
+    scored: entries
+      .filter((entry) => entry.candidate.matchScore >= MIN_MATCH_SCORE)
+      .map((entry) => entry.candidate),
+    passing: entries.map((entry) => entry.original),
+  };
+}
+
 /** Repeat searches reuse provider results for this long. */
 export const SEARCH_CACHE_TTL_MS = 30 * 60_000;
 export const SEARCH_CACHE_MAX_ENTRIES = 20;
@@ -6426,10 +6528,9 @@ const searchCache = createTtlCache<CachedSearch>({
 
 /** Identifies the listings a search fetches.  Never the profile, sort order or limit. */
 export function searchCacheKey(options: SearchOptions): string {
-  const text = (value?: string | null) =>
-    normalizeText(value ?? '')
-      .replace(/\s+/g, ' ')
-      .trim();
+  // Raw text, lower-cased: stripping to Latin letters would give every Cyrillic or
+  // Chinese query the same key, and "c++", "c#" and "c" must stay distinct.
+  const text = (value?: string | null) => (value ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
   return JSON.stringify([
     text(options.query),
     text(options.location),
@@ -6441,24 +6542,25 @@ export function searchCacheKey(options: SearchOptions): string {
 }
 
 /**
- * The listings worth keeping for a repeat search: everything that passes the
- * location, company, relevance and freshness filters for the search or its
- * related fields, judged without any profile and without the score cutoff
- * (a later caller's profile may score a listing higher).
+ * The listings worth keeping for a repeat search: those that passed the main
+ * query's non-personal filters, plus (on a widened search) those that pass a
+ * related field's, judged without any profile and without the score cutoff.
  */
 function cacheablePool(
   raw: InternshipSearchResult[],
+  passing: InternshipSearchResult[],
   context: ScoringContext,
   relatedFields: string[],
 ): InternshipSearchResult[] {
+  if (relatedFields.length === 0) return passing;
   const neutral: ScoringContext = {
     ...context,
     options: { ...context.options, profile: null },
     profileSignals: [],
     profileLocations: [],
   };
-  const keep = new Set<InternshipSearchResult>();
-  for (const query of [context.query, ...relatedFields]) {
+  const keep = new Set<InternshipSearchResult>(passing);
+  for (const query of relatedFields) {
     const entries = scoreCandidates(
       raw,
       { ...neutral, query, queryTerms: roleMatchTermsFor(query) },
@@ -6710,7 +6812,7 @@ export async function searchInternshipsDetailed(
         profileLocations,
         modalityPreference,
       };
-      let scored = scoreAndFilterResults(raw, scoring);
+      let { scored, passing } = scorePool(raw, scoring);
 
       if (!cached && shouldUseTheirStackBoost(effectiveQuery, effective.company, scored.length)) {
         if (remainingRunTime() > BOOST_MIN_REMAINING_MS) {
@@ -6720,7 +6822,7 @@ export async function searchInternshipsDetailed(
           diagnostics.push(boost.diagnostic);
           if (boost.results.length > 0) {
             raw = [...raw, ...boost.results];
-            scored = scoreAndFilterResults(raw, scoring);
+            ({ scored, passing } = scorePool(raw, scoring));
           }
         } else {
           diagnostics.push({
@@ -6737,8 +6839,12 @@ export async function searchInternshipsDetailed(
       let related: ScoredInternshipSearchResult[] = [];
       let widenedWith: string[] = [];
       let widenFields: string[] = [];
-      if (
+      // The cheap checks (company filter, bare "internship") come before counting cards.
+      const mayWiden =
         effective.widen &&
+        shouldWidenSearch({ cardCount: 0, query: effectiveQuery, company: effective.company });
+      if (
+        mayWiden &&
         shouldWidenSearch({
           cardCount: assembleCards(scored, [], effective).length,
           query: effectiveQuery,
@@ -6830,7 +6936,7 @@ export async function searchInternshipsDetailed(
           const added = more.flatMap((entry) => entry.results);
           if (added.length > 0) {
             raw = [...raw, ...added];
-            scored = scoreAndFilterResults(raw, scoring);
+            ({ scored, passing } = scorePool(raw, scoring));
             related = relatedFieldMatches(raw, scoring, fields, scored);
           }
         }
@@ -6852,10 +6958,12 @@ export async function searchInternshipsDetailed(
         const skipped = diagnostics.some(
           (entry) => entry.source === 'SimplifyJobs' && entry.status === 'skipped',
         );
-        const pool =
-          summary.failedSources.length === 0 && !skipped && !runOptions.signal?.aborted
-            ? cacheablePool(raw, scoring, widenFields)
-            : null;
+        const storable =
+          summary.failedSources.length === 0 &&
+          !skipped &&
+          !runOptions.signal?.aborted &&
+          passing.length <= SEARCH_CACHE_MAX_RESULTS;
+        const pool = storable ? cacheablePool(raw, passing, scoring, widenFields) : null;
         if (pool && pool.length <= SEARCH_CACHE_MAX_RESULTS) {
           searchCache.set(cacheKey, {
             raw: pool,
@@ -6890,6 +6998,11 @@ export async function searchInternshipsDetailed(
 /** Exposed for regression tests. */
 export const __testing = {
   clearSearchCache: () => searchCache.clear(),
+  /** How many times the pool was scored since the last reset (performance guard). */
+  scoringPasses: () => scoringPasses,
+  resetScoringPasses: () => {
+    scoringPasses = 0;
+  },
   dedupe: (results: InternshipSearchResult[]) =>
     dedupe(results.map((result) => ({ ...result, matchScore: result.matchScore ?? 50 }))),
   generalQueryVariants,

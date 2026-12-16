@@ -585,6 +585,24 @@ describe('repeat-search cache (mocked providers)', () => {
     expect(calls.length).toBe(requestsAfterFirst * 2);
   });
 
+  it('scores a broad search once and never widens it', async () => {
+    const calls = stubQuietProviders();
+    await seed(['Data Analytics Intern', 'Finance Intern', 'Marketing Intern']);
+    const search = await freshSearch();
+    const { __testing } = await import('@/lib/search/internships');
+    const baseline = await search({ query: 'internship' }, { deadlineMs: 4000 });
+    const requestsForOne = calls.length;
+    __testing.resetScoringPasses();
+    const broad = await search(
+      { query: 'internship', widen: true, groupLocations: true },
+      { deadlineMs: 4000, useCache: true },
+    );
+    expect(broad.results).toHaveLength(baseline.results.length);
+    expect(broad.interpretation.widenedWith).toBeUndefined();
+    expect(calls.length).toBe(requestsForOne * 2);
+    expect(__testing.scoringPasses()).toBe(1);
+  });
+
   it('does not keep a search in which a source failed', async () => {
     vi.stubEnv('JSEARCH_API_KEY', 'test-jsearch-key');
     const calls = stubQuietProviders({ failHost: 'api.openwebninja.com' });

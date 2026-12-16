@@ -462,6 +462,34 @@ describe('employer names and apply links', () => {
     expect(m.employerFromListingTitle('Intern at large - apply now')).toBeNull();
   });
 
+  it('does not invent an employer from announcements, questions or lists', () => {
+    for (const title of [
+      "We're hiring: Software Engineering Intern (Summer 2027)",
+      'Now hiring: Summer Interns | Acme',
+      'Who is hiring? Summer 2027 internships megathread',
+      'Is Google hiring interns for Summer 2027?',
+      'Top 10 companies hiring interns in 2027',
+      'Intern at heart - my story | LinkedIn',
+      'Our team is hiring a Data Intern | LinkedIn',
+    ]) {
+      expect(m.employerFromListingTitle(title), title).toBeNull();
+    }
+    expect(m.employerFromListingTitle('Acme Corp is hiring a Data Intern | LinkedIn')).toBe(
+      'Acme Corp',
+    );
+    expect(m.employerFromListingTitle('eBay hiring Analytics Intern in San Jose, CA')).toBe('eBay');
+  });
+
+  it('reads the employer of an embedded Greenhouse form from its board name', () => {
+    expect(
+      m.inferEmployerFromUrl('https://boards.greenhouse.io/embed/job_app?for=acme&token=123'),
+    ).toBe('Acme');
+    expect(
+      m.inferEmployerFromUrl('https://boards.greenhouse.io/embed/job_app?token=123'),
+    ).toBeNull();
+    expect(m.inferEmployerFromUrl('https://boards.greenhouse.io/acme/jobs/123')).toBe('Acme');
+  });
+
   it('recognises job-site names so they are never shown as the employer', () => {
     for (const name of [
       'LinkedIn',

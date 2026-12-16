@@ -29,7 +29,7 @@ import {
   SearchResponseSchema,
   SearchUnavailableResponseSchema,
 } from '@/lib/contracts/search';
-import { groupIds, isGroupMarked, sortForDisplay } from '@/lib/search/result-groups';
+import { appliedTarget, groupIds, isGroupMarked, sortForDisplay } from '@/lib/search/result-groups';
 import { formatPostingAge } from '@/lib/search/result-normalization';
 import { formatSalary } from '@/lib/search/salary';
 
@@ -272,11 +272,10 @@ function ResultCard({
   // Salary is labelled with the provider's pay period; it was previously always "/mo",
   // which mislabelled annual (Adzuna, TheirStack) and hourly amounts.
   const salary = formatSalary(result.salaryMin, result.salaryMax, result.salaryPeriod);
-  // The location whose link the person last opened on a grouped card; "Mark as Applied"
-  // records that location's listing rather than the card's first one.
-  const [opened, setOpened] = useState<{ id: string; location: string; applyUrl: string } | null>(
-    null,
-  );
+  // The apply link the person opened last on this card; "Mark as Applied" records
+  // that listing (the card's own, or one of its other locations).
+  const [openedId, setOpenedId] = useState<string | null>(null);
+  const openedLocation = result.otherLocations?.find((entry) => entry.id === openedId)?.location;
   const posted = `${formatPostingAge(result.postedAt)}${result.ageFlag === 'older' ? ', may be closed' : ''}`;
   const location = displayLocation(result.location);
   const otherLocations = result.otherLocations ?? [];
@@ -288,7 +287,7 @@ function ResultCard({
   async function handleApply() {
     setApplying(true);
     try {
-      await onApply(opened ?? { id: result.id, applyUrl: result.applyUrl });
+      await onApply(appliedTarget(result, openedId));
     } finally {
       setApplying(false);
     }
@@ -406,7 +405,7 @@ function ResultCard({
                     href={entry.applyUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    onClick={() => setOpened(entry)}
+                    onClick={() => setOpenedId(entry.id)}
                     className="underline underline-offset-2 hover:text-[var(--editorial-ink)]"
                   >
                     {displayLocation(entry.location).text}
@@ -438,7 +437,12 @@ function ResultCard({
             variant="outline"
             className="border-[var(--editorial-moss)]/40 bg-[var(--editorial-paper)] text-[var(--editorial-moss-deep)] hover:bg-[var(--editorial-sage)] hover:text-[var(--editorial-ink)]"
           >
-            <a href={result.applyUrl} target="_blank" rel="noopener noreferrer">
+            <a
+              href={result.applyUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => setOpenedId(result.id)}
+            >
               {result.applyVia ? `Apply on ${result.applyVia} →` : 'Apply now →'}
             </a>
           </Button>
@@ -448,7 +452,7 @@ function ResultCard({
             variant={isApplied ? 'secondary' : 'ghost'}
             disabled={isApplied || applying}
             onClick={handleApply}
-            title={opened ? `Records the ${opened.location} listing` : undefined}
+            title={openedLocation ? `Records the ${openedLocation} listing` : undefined}
             className={
               isApplied
                 ? 'border border-[var(--editorial-moss)]/35 bg-[var(--editorial-sage)] text-[var(--editorial-moss-deep)] hover:bg-[var(--editorial-sage)]'

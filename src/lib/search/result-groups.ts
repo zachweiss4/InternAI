@@ -42,3 +42,21 @@ export function sortForDisplay<T extends DisplayResult>(
     return rank(b) - rank(a);
   });
 }
+
+/**
+ * The listing "Mark as Applied" records on a card: the location whose apply
+ * link the person opened last, or the card's own listing.
+ */
+export function appliedTarget(
+  result: {
+    id: string;
+    applyUrl: string;
+    otherLocations?: Array<{ id: string; applyUrl: string }>;
+  },
+  lastOpenedId: string | null,
+): { id: string; applyUrl: string } {
+  const other = result.otherLocations?.find((entry) => entry.id === lastOpenedId);
+  return other
+    ? { id: other.id, applyUrl: other.applyUrl }
+    : { id: result.id, applyUrl: result.applyUrl };
+}

@@ -60,6 +60,16 @@ describe('searchCacheKey', () => {
     expect(searchCacheKey({ query: 'data analytics', widen: true })).not.toBe(base);
   });
 
+  it('keeps searches in other alphabets and with symbols apart', () => {
+    const keys = ['маркетинг', 'программист', '实习 数据', 'c++', 'c#', 'c'].map((query) =>
+      searchCacheKey({ query }),
+    );
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(searchCacheKey({ query: 'marketing', company: 'Яндекс' })).not.toBe(
+      searchCacheKey({ query: 'marketing' }),
+    );
+  });
+
   it('never depends on the profile, sort order or limit', () => {
     const base = searchCacheKey({ query: 'data analytics' });
     expect(searchCacheKey({ query: 'data analytics', profile: { skills: 'python' } })).toBe(base);

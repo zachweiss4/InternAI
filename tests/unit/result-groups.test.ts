@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { groupIds, isGroupMarked, sortForDisplay } from '@/lib/search/result-groups';
+import { appliedTarget, groupIds, isGroupMarked, sortForDisplay } from '@/lib/search/result-groups';
 
 describe('grouped result cards', () => {
   const card = { id: 'a', otherLocations: [{ id: 'b' }, { id: 'c' }] };
@@ -51,5 +51,28 @@ describe('display order', () => {
       { id: 'high', matchScore: 80, postedAt: null },
     ];
     expect(ids(sortForDisplay(plain, 'relevance'))).toEqual(['high', 'low']);
+  });
+});
+
+describe('which listing "Mark as Applied" records on a grouped card', () => {
+  const card = {
+    id: 'a',
+    applyUrl: 'https://acme.example/jobs/seattle',
+    otherLocations: [
+      { id: 'b', location: 'Austin, TX', applyUrl: 'https://acme.example/jobs/austin' },
+    ],
+  };
+
+  it('records the other location whose link was opened last', () => {
+    expect(appliedTarget(card, 'b')).toEqual({
+      id: 'b',
+      applyUrl: 'https://acme.example/jobs/austin',
+    });
+  });
+
+  it("records the card's own listing when its apply link was opened last, or nothing was", () => {
+    expect(appliedTarget(card, 'a')).toEqual({ id: 'a', applyUrl: card.applyUrl });
+    expect(appliedTarget(card, null)).toEqual({ id: 'a', applyUrl: card.applyUrl });
+    expect(appliedTarget(card, 'not-on-this-card')).toEqual({ id: 'a', applyUrl: card.applyUrl });
   });
 });
