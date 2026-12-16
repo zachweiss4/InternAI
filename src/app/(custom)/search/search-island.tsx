@@ -29,8 +29,8 @@ import {
   SearchResponseSchema,
   SearchUnavailableResponseSchema,
 } from '@/lib/contracts/search';
-import { groupIds, isGroupMarked } from '@/lib/search/result-groups';
-import { formatPostingAge, postingDateTimestamp } from '@/lib/search/result-normalization';
+import { groupIds, isGroupMarked, sortForDisplay } from '@/lib/search/result-groups';
+import { formatPostingAge } from '@/lib/search/result-normalization';
 import { formatSalary } from '@/lib/search/salary';
 
 /** Client-side ceiling; the server answers within ~30s (20s provider budget + boost). */
@@ -376,13 +376,22 @@ function ResultCard({
               {sourceLabel}
             </Badge>
           )}
-          {result.relevance === 'related' && (
+          {result.relatedField ? (
             <span
               className="text-xs text-[var(--editorial-muted)]"
-              title="The title is general; the listing's description or team matches your search"
+              title="Shown because few listings matched your search directly"
             >
-              Related role
+              Related field: {result.relatedField}
             </span>
+          ) : (
+            result.relevance === 'related' && (
+              <span
+                className="text-xs text-[var(--editorial-muted)]"
+                title="The title is general; the listing's description or team matches your search"
+              >
+                Related role
+              </span>
+            )
           )}
         </div>
         {otherLocations.length > 0 && (
@@ -562,13 +571,7 @@ export function SearchIsland() {
   const [savedIdByJobId, setSavedIdByJobId] = useState<Map<string, string>>(new Map());
   const sortedResults = useMemo(() => {
     if (!results) return results;
-    return [...results].sort((a, b) => {
-      if (sort === 'newest') {
-        const dateDiff = postingDateTimestamp(b.postedAt) - postingDateTimestamp(a.postedAt);
-        if (dateDiff !== 0) return dateDiff;
-      }
-      return (b.matchScore ?? 0) - (a.matchScore ?? 0);
-    });
+    return sortForDisplay(results, sort);
   }, [results, sort]);
 
   useEffect(() => {
@@ -1051,6 +1054,12 @@ export function SearchIsland() {
                 )}
               </p>
             )}
+
+          {interpretation?.widenedWith && interpretation.widenedWith.length > 0 && (
+            <p className="text-sm text-[var(--editorial-muted)]">
+              Few direct matches. Also showing: {interpretation.widenedWith.join(', ')}.
+            </p>
+          )}
 
           {diagnostics?.outcome === 'partial' && describeFailedSources(diagnostics) && (
             <div

@@ -72,6 +72,7 @@ afterAll(async () => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe('source runtime', () => {
@@ -355,5 +356,140 @@ describe('searchInternshipsDetailed end to end (mocked providers)', () => {
     expect(response.interpretation.location).toBe('New York');
     expect(response.interpretation.corrections).toEqual([{ from: 'sciense', to: 'science' }]);
     expect(response.results.map((result) => result.company)).toEqual(['Acme']);
+  });
+});
+
+describe('widening a thin search (mocked providers)', () => {
+  /** Keyed providers answer empty pages; returns the provider requests made, in order. */
+  function stubProviders(options: { nextPage: boolean }): string[] {
+    vi.stubEnv('SERPAPI_API_KEY', 'test-serp-key');
+    vi.stubEnv('JSEARCH_API_KEY', 'test-jsearch-key');
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.hostname === 'serpapi.com' && url.searchParams.get('engine') === 'google_jobs') {
+          calls.push(`google:${url.searchParams.get('next_page_token') ?? 'page1'}`);
+          return Response.json({
+            jobs_results: [],
+            ...(options.nextPage ? { serpapi_pagination: { next_page_token: 'serp-page-2' } } : {}),
+          });
+        }
+        if (url.hostname === 'api.openwebninja.com') {
+          calls.push(
+            `jsearch:${url.searchParams.get('cursor') ?? 'page1'}:${url.searchParams.get('query')}`,
+          );
+          return Response.json({
+            status: 'OK',
+            data: { cursor: options.nextPage ? 'jsearch-page-2' : null, jobs: [] },
+          });
+        }
+        return new Response('[]', { status: 404 });
+      }),
+    );
+    return calls;
+  }
+
+  async function seedPool() {
+    const { __setSimplifyCacheForTests } = await import('@/lib/search/simplify-listings');
+    const listing = (id: string, title: string) => ({
+      id,
+      title,
+      company: `Company ${id}`,
+      url: `https://boards.greenhouse.io/company${id}/jobs/${id}`,
+      locations: ['Miami, FL'],
+      terms: ['Summer 2027'],
+      datePosted: Math.floor(Date.now() / 1000) - 86400,
+    });
+    __setSimplifyCacheForTests([
+      listing('w1', 'Accounting Intern'),
+      listing('w2', 'Finance Intern'),
+      listing('w3', 'Mechanical Engineering Intern'),
+    ]);
+  }
+
+  it('makes no extra provider requests unless widening is asked for', async () => {
+    const calls = stubProviders({ nextPage: true });
+    await seedPool();
+    const { searchInternshipsDetailed } = await import('@/lib/search/internships');
+    const response = await searchInternshipsDetailed({ query: 'accounting' }, { deadlineMs: 9000 });
+    expect(response.results.map((result) => result.title)).toEqual(['Accounting Intern']);
+    expect(response.interpretation.widenedWith).toBeUndefined();
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.every((call) => call.includes('page1'))).toBe(true);
+  });
+
+  it('adds one Google Jobs page and at most three JSearch requests when thin', async () => {
+    const calls = stubProviders({ nextPage: true });
+    await seedPool();
+    const { searchInternshipsDetailed } = await import('@/lib/search/internships');
+    const response = await searchInternshipsDetailed(
+      { query: 'accounting', widen: true },
+      { deadlineMs: 9000 },
+    );
+    expect(response.results.map((result) => result.title)).toEqual([
+      'Accounting Intern',
+      'Finance Intern',
+    ]);
+    expect(response.results[1]?.relevance).toBe('related');
+    expect(response.interpretation.widenedWith).toEqual(['finance']);
+
+    const baseline = stubProviders({ nextPage: true });
+    await searchInternshipsDetailed({ query: 'accounting' }, { deadlineMs: 9000 });
+    const extra = calls.slice(baseline.length);
+    expect(calls.slice(0, baseline.length).sort()).toEqual([...baseline].sort());
+    expect(extra.filter((call) => call.startsWith('google:'))).toEqual(['google:serp-page-2']);
+    const extraJSearch = extra.filter((call) => call.startsWith('jsearch:'));
+    expect(extraJSearch.length).toBeLessThanOrEqual(3);
+    expect(extraJSearch.filter((call) => call.startsWith('jsearch:jsearch-page-2:'))).toHaveLength(
+      1,
+    );
+    expect(extraJSearch.some((call) => /^jsearch:page1:finance internship/.test(call))).toBe(true);
+    const widenedSources = response.diagnostics.sources.map((source) => source.source);
+    expect(widenedSources).toEqual(
+      expect.arrayContaining(['Google Jobs (more results)', 'JSearch (more results)']),
+    );
+  });
+
+  it('skips the second page for a provider that returned no next-page token', async () => {
+    const calls = stubProviders({ nextPage: false });
+    await seedPool();
+    const { searchInternshipsDetailed } = await import('@/lib/search/internships');
+    await searchInternshipsDetailed({ query: 'accounting', widen: true }, { deadlineMs: 9000 });
+    expect(calls.filter((call) => call.startsWith('google:') && !call.includes('page1'))).toEqual(
+      [],
+    );
+    expect(calls.some((call) => call.startsWith('jsearch:jsearch-page-2'))).toBe(false);
+  });
+
+  it('makes the same requests for a company search with or without widening', async () => {
+    const withWiden = stubProviders({ nextPage: true });
+    await seedPool();
+    const { searchInternshipsDetailed } = await import('@/lib/search/internships');
+    const widened = await searchInternshipsDetailed(
+      { query: 'accounting', company: 'Company w1', widen: true },
+      { deadlineMs: 9000 },
+    );
+    const without = stubProviders({ nextPage: true });
+    await searchInternshipsDetailed(
+      { query: 'accounting', company: 'Company w1' },
+      { deadlineMs: 9000 },
+    );
+    expect([...withWiden].sort()).toEqual([...without].sort());
+    expect(widened.interpretation.widenedWith).toBeUndefined();
+  });
+
+  it('does not start extra requests when little of the time budget remains', async () => {
+    const calls = stubProviders({ nextPage: true });
+    await seedPool();
+    const { searchInternshipsDetailed } = await import('@/lib/search/internships');
+    const response = await searchInternshipsDetailed(
+      { query: 'accounting', widen: true },
+      { deadlineMs: 3000 },
+    );
+    expect(calls.every((call) => call.includes('page1'))).toBe(true);
+    // Related fields already in the fetched pool cost nothing and are still shown.
+    expect(response.interpretation.widenedWith).toEqual(['finance']);
   });
 });

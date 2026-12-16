@@ -42,6 +42,8 @@ export const InternshipResultSchema = z.object({
     .array(z.object({ id: z.string(), location: z.string(), applyUrl: z.string().url() }))
     .optional(),
   otherLocationCount: z.number().optional(),
+  relatedField: z.string().optional(),
+  rankScore: z.number().optional(),
 });
 
 export const SearchOutcomeSchema = z.enum([
@@ -100,6 +102,7 @@ export const QueryInterpretationSchema = z.object({
   modality: z.enum(['remote', 'hybrid', 'on-site']).nullable(),
   fields: z.array(z.string()),
   ignored: z.array(z.string()),
+  widenedWith: z.array(z.string()).optional(),
 });
 
 export const SearchResponseSchema = z.object({

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { groupIds, isGroupMarked } from '@/lib/search/result-groups';
+import { groupIds, isGroupMarked, sortForDisplay } from '@/lib/search/result-groups';
 
 describe('grouped result cards', () => {
   const card = { id: 'a', otherLocations: [{ id: 'b' }, { id: 'c' }] };
@@ -13,5 +13,43 @@ describe('grouped result cards', () => {
     expect(isGroupMarked(card, new Set(['c']))).toBe(true);
     expect(isGroupMarked(card, new Set(['a']))).toBe(true);
     expect(isGroupMarked(card, new Set(['z']))).toBe(false);
+  });
+});
+
+describe('display order', () => {
+  const day = (daysAgo: number) => new Date(Date.now() - daysAgo * 86_400_000).toISOString();
+  const jobSiteLink = { id: 'a', matchScore: 100, rankScore: 92, postedAt: day(9) };
+  const employerLink = { id: 'b', matchScore: 95, rankScore: 95, postedAt: day(5) };
+  const relatedField = {
+    id: 'r',
+    matchScore: 55,
+    rankScore: 55,
+    postedAt: day(1),
+    relatedField: 'finance',
+  };
+  const ids = (results: Array<{ id: string }>) => results.map((result) => result.id);
+
+  it('orders "most relevant" by the server ranking, not the shown percent', () => {
+    expect(ids(sortForDisplay([jobSiteLink, relatedField, employerLink], 'relevance'))).toEqual([
+      'b',
+      'a',
+      'r',
+    ]);
+  });
+
+  it('keeps related-field listings after direct matches when sorting by newest', () => {
+    expect(ids(sortForDisplay([jobSiteLink, relatedField, employerLink], 'newest'))).toEqual([
+      'b',
+      'a',
+      'r',
+    ]);
+  });
+
+  it('falls back to the shown percent when a result has no ranking key', () => {
+    const plain = [
+      { id: 'low', matchScore: 40, postedAt: null },
+      { id: 'high', matchScore: 80, postedAt: null },
+    ];
+    expect(ids(sortForDisplay(plain, 'relevance'))).toEqual(['high', 'low']);
   });
 });

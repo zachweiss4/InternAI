@@ -82,6 +82,16 @@ export interface InternshipSearchResult {
   otherLocations?: Array<{ id: string; location: string; applyUrl: string }>;
   /** How many copies were folded into this card, including any not listed. */
   otherLocationCount?: number;
+  /** Set when the listing matches a related field, not the search itself (thin searches only). */
+  relatedField?: string;
+  /** Ordering key for "most relevant": the shown score plus link and age adjustments. */
+  rankScore?: number;
+}
+
+/** Continue a keyed provider's result list: `token` comes from the previous page. */
+interface ProviderPaging {
+  token?: string;
+  onNextToken?: (token: string) => void;
 }
 
 type ScoredInternshipSearchResult = InternshipSearchResult & { matchScore: number };
@@ -110,6 +120,8 @@ export interface SearchOptions {
   includeNonUs?: boolean;
   /** Fold the same company + title across locations into one card (search page only). */
   groupLocations?: boolean;
+  /** Add related fields and one more provider page when the search is thin (search page only). */
+  widen?: boolean;
 }
 
 interface AdzunaJob {
@@ -2094,6 +2106,37 @@ const ROLE_INTENT_DEFINITIONS: RoleIntentDefinition[] = [
     providerQueries: ['cybersecurity internship', 'security analyst internship'],
   },
   {
+    key: 'information systems',
+    triggers: [
+      'information systems',
+      'information system',
+      'management information systems',
+      'mis',
+      'information technology',
+      'it analyst',
+      'it support',
+      'systems analyst',
+    ],
+    matchTerms: [
+      'information systems',
+      'information technology',
+      'management information systems',
+      'systems analyst',
+      'business systems',
+      'technology analyst',
+      'it analyst',
+      'it support',
+      'it operations',
+      'it intern',
+      'it internship',
+    ],
+    providerQueries: [
+      'information systems internship',
+      'information technology internship',
+      'IT analyst internship',
+    ],
+  },
+  {
     key: 'mechanical engineering',
     engineeringDiscipline: true,
     triggers: [
@@ -2440,6 +2483,67 @@ export function roleMatchTermsFor(query: string): string[] {
 /** Human-readable fields recognized in a query (for UI/diagnostics). */
 export function recognizedRoleFields(query: string): string[] {
   return roleIntentsForQuery(query).map((intent) => intent.key);
+}
+
+/** A search page showing fewer cards than this is "thin" and may be widened. */
+export const THIN_SEARCH_CARD_TARGET = 25;
+/** Extra provider requests for a thin search start only with this much budget left. */
+const WIDEN_MIN_REMAINING_MS = 5_000;
+/** A listing shown only because of a related field never reads as a strong match. */
+const RELATED_FIELD_SCORE_CAP = 55;
+
+/**
+ * Closely related fields used to widen a thin search.  Keys are role-intent
+ * keys, or a plain phrase for a field with no intent of its own; every value
+ * is a role-intent key, so related listings are matched with that field's terms.
+ */
+const RELATED_FIELDS: Record<string, string[]> = {
+  'business technology': ['information systems', 'business analyst'],
+  'information systems': ['business analyst', 'data analytics'],
+  accounting: ['finance'],
+  finance: ['accounting', 'business analyst'],
+  quantitative: ['finance', 'data science'],
+  'business analyst': ['data analytics', 'consulting'],
+  consulting: ['business analyst', 'operations'],
+  'data analytics': ['business analyst', 'data science'],
+  'data science': ['data analytics', 'machine learning'],
+  'machine learning': ['data science', 'software engineering'],
+  'software engineering': ['machine learning', 'data science'],
+  cybersecurity: ['information systems', 'software engineering'],
+  'product management': ['business analyst'],
+  marketing: ['sales'],
+  sales: ['marketing'],
+  'human resources': ['operations'],
+  operations: ['business analyst'],
+  'mechanical engineering': ['aerospace engineering', 'industrial engineering'],
+  'aerospace engineering': ['mechanical engineering'],
+  'industrial engineering': ['operations', 'mechanical engineering'],
+  'electrical engineering': ['mechanical engineering'],
+  'chemical engineering': ['biomedical engineering'],
+  'biomedical engineering': ['chemical engineering'],
+};
+
+/** Up to two related fields for a query; none when the field is not in the table. */
+export function relatedFieldsFor(query: string): string[] {
+  const requested = roleIntentsForQuery(query).map((intent) => intent.key);
+  const normalized = roleQueryText(query);
+  const keys =
+    requested.length > 0
+      ? requested
+      : Object.keys(RELATED_FIELDS).filter((key) => triggerMatches(normalized, key));
+  const related = keys.flatMap((key) => RELATED_FIELDS[key] ?? []);
+  return uniqueNormalized(related.filter((field) => !requested.includes(field))).slice(0, 2);
+}
+
+/** Widen only a thin search for a named field with no company filter. */
+export function shouldWidenSearch(input: {
+  cardCount: number;
+  query: string;
+  company?: string | null;
+}): boolean {
+  if (input.company?.trim()) return false;
+  if (isGenericInternshipQuery(input.query)) return false;
+  return input.cardCount < THIN_SEARCH_CARD_TARGET;
 }
 
 function isFocusedRoleSearch(query: string): boolean {
@@ -4645,6 +4749,7 @@ async function searchGoogleJobs(
   location?: string | null,
   company?: string | null,
   season?: SearchOptions['season'],
+  paging: ProviderPaging = {},
 ): Promise<InternshipSearchResult[]> {
   const serpApiKey = providerSecret('SERPAPI_API_KEY');
   if (!serpApiKey) {
@@ -4664,11 +4769,18 @@ async function searchGoogleJobs(
   });
   const providerLocation = providerLocationFilter(location);
   if (providerLocation) params.set('location', providerLocation);
+  // Google Jobs pages only by token (the `start` offset was discontinued):
+  // the next page's token is in serpapi_pagination.next_page_token.
+  if (paging.token) params.set('next_page_token', paging.token);
 
-  const data = await fetchJson<{ jobs_results?: SerpApiJob[]; error?: string }>(
-    `https://serpapi.com/search.json?${params.toString()}`,
-  );
+  const data = await fetchJson<{
+    jobs_results?: SerpApiJob[];
+    serpapi_pagination?: { next_page_token?: string };
+    error?: string;
+  }>(`https://serpapi.com/search.json?${params.toString()}`);
   if (data?.error) noteSource(redactProviderMessage(data.error));
+  const nextToken = data?.serpapi_pagination?.next_page_token;
+  if (nextToken) paging.onNextToken?.(nextToken);
 
   const mapped = (data?.jobs_results ?? []).flatMap((job): InternshipSearchResult[] => {
     const salary = parseSalaryText(job.detected_extensions?.salary);
@@ -4834,6 +4946,7 @@ async function searchJSearch(
   location?: string | null,
   company?: string | null,
   season?: SearchOptions['season'],
+  paging: ProviderPaging = {},
 ): Promise<InternshipSearchResult[]> {
   const apiKey = providerSecret('JSEARCH_API_KEY');
   if (!apiKey) {
@@ -4851,6 +4964,9 @@ async function searchJSearch(
   if (normalizeLocationText(location ?? '') === 'remote') {
     params.set('work_from_home', 'true');
   }
+  // search-v2 pages with the cursor from the previous response (it ignores `page`);
+  // each page is billed as one request.
+  if (paging.token) params.set('cursor', paging.token);
 
   const payload = await trackedFetchJson<{ data?: unknown }>(
     `https://api.openwebninja.com/jsearch/search-v2?${params.toString()}`,
@@ -4866,6 +4982,11 @@ async function searchJSearch(
   // search-v2 answers { status, request_id, parameters, data: { cursor, <jobs array> } };
   // the original endpoint answered data: JSearchJob[].  Accept either.
   const jobs = jSearchJobsFrom(payload?.data);
+  const cursor =
+    payload?.data && typeof payload.data === 'object'
+      ? (payload.data as { cursor?: unknown }).cursor
+      : null;
+  if (typeof cursor === 'string' && cursor) paging.onNextToken?.(cursor);
   if (payload && !jobs) {
     const data = payload.data;
     const keys =
@@ -6117,6 +6238,8 @@ export interface QueryInterpretation {
   fields: string[];
   /** Constraints we understood but cannot filter on (e.g. pay). */
   ignored: string[];
+  /** Related fields whose listings were added because the search was thin. */
+  widenedWith?: string[];
 }
 
 function isRecognizedPlace(candidate: string): boolean {
@@ -6268,6 +6391,57 @@ function scoreAndFilterResults(
   return scored;
 }
 
+/**
+ * Listings that match a related field by title but not the search itself.
+ * They are labelled, capped below a strong match and shown after direct matches.
+ */
+function relatedFieldMatches(
+  raw: InternshipSearchResult[],
+  context: ScoringContext,
+  fields: string[],
+  direct: ScoredInternshipSearchResult[],
+): ScoredInternshipSearchResult[] {
+  if (fields.length === 0) return [];
+  const takenIds = new Set(direct.map((result) => result.id));
+  const takenPostings = new Set(direct.map(postingIdentityKey));
+  const related: ScoredInternshipSearchResult[] = [];
+  for (const field of fields) {
+    const matches = scoreAndFilterResults(raw, {
+      ...context,
+      query: field,
+      queryTerms: roleMatchTermsFor(field),
+    });
+    for (const match of matches) {
+      if (match.relevance !== 'title') continue;
+      if (takenIds.has(match.id) || takenPostings.has(postingIdentityKey(match))) continue;
+      takenIds.add(match.id);
+      related.push({
+        ...match,
+        relevance: 'related',
+        relatedField: field,
+        matchScore: Math.min(match.matchScore, RELATED_FIELD_SCORE_CAP),
+      });
+    }
+  }
+  return related;
+}
+
+/** Dedupe, order and (optionally) group: direct matches first, related-field matches after. */
+function assembleCards(
+  direct: ScoredInternshipSearchResult[],
+  related: ScoredInternshipSearchResult[],
+  options: SearchOptions,
+  now = Date.now(),
+): ScoredInternshipSearchResult[] {
+  const ordered = (results: ScoredInternshipSearchResult[]) =>
+    sortResults(flagOlderListings(dedupe(results)), options.sort, now).map((result) => ({
+      ...result,
+      rankScore: result.matchScore + rankAdjustment(result, now),
+    }));
+  const all = [...ordered(direct), ...ordered(related)];
+  return options.groupLocations ? groupByRole(all) : all;
+}
+
 export interface SearchDiagnostics {
   outcome: SearchOutcome;
   durationMs: number;
@@ -6353,6 +6527,8 @@ export async function searchInternshipsDetailed(
         (await Promise.allSettled(tasks)).flatMap((result) =>
           result.status === 'fulfilled' ? result.value : [],
         );
+      // Next-page tokens from the first query of each keyed provider (used only when widening).
+      const nextPage = new Map<'Google Jobs' | 'JSearch', string>();
       const sourceRuns = await Promise.all([
         runSource('Company career sites', () =>
           searchCompanyDirectFeeds(primaryProviderQuery, effective.company),
@@ -6380,15 +6556,27 @@ export async function searchInternshipsDetailed(
           flat(
             providerQueries
               .slice(0, 2)
-              .map((query) =>
-                searchGoogleJobs(query, providerLocation, effective.company, effective.season),
+              .map((query, index) =>
+                searchGoogleJobs(
+                  query,
+                  providerLocation,
+                  effective.company,
+                  effective.season,
+                  index === 0 ? { onNextToken: (token) => nextPage.set('Google Jobs', token) } : {},
+                ),
               ),
           ),
         ),
         runSource('JSearch', () =>
           flat(
-            jSearchQueries.map((query) =>
-              searchJSearch(query, providerLocation, effective.company, effective.season),
+            jSearchQueries.map((query, index) =>
+              searchJSearch(
+                query,
+                providerLocation,
+                effective.company,
+                effective.season,
+                index === 0 ? { onNextToken: (token) => nextPage.set('JSearch', token) } : {},
+              ),
             ),
           ),
         ),
@@ -6448,8 +6636,109 @@ export async function searchInternshipsDetailed(
         }
       }
 
-      const sorted = sortResults(flagOlderListings(dedupe(scored)), effective.sort);
-      const cards = effective.groupLocations ? groupByRole(sorted) : sorted;
+      let related: ScoredInternshipSearchResult[] = [];
+      let widenedWith: string[] = [];
+      if (
+        effective.widen &&
+        shouldWidenSearch({
+          cardCount: assembleCards(scored, [], effective).length,
+          query: effectiveQuery,
+          company: effective.company,
+        })
+      ) {
+        // 1. Related fields among the listings already fetched, plus the SimplifyJobs
+        //    list held in memory (it is filtered by field when read): no extra requests.
+        const fields = relatedFieldsFor(effectiveQuery);
+        const simplifyLoaded = diagnostics.some(
+          (entry) => entry.source === 'SimplifyJobs' && ['ok', 'empty'].includes(entry.status),
+        );
+        if (simplifyLoaded && fields.length > 0) {
+          const fromSimplify = await flat(
+            fields.map((field) =>
+              searchSimplifyListings(field, {
+                location: effective.location,
+                includeNonUs: effective.includeNonUs,
+                company: effective.company,
+                season: effective.season,
+              }),
+            ),
+          );
+          raw = [...raw, ...fromSimplify];
+        }
+        related = relatedFieldMatches(raw, scoring, fields, scored);
+        // 2. Still thin: one more page of the main query, and the related fields on JSearch.
+        if (
+          assembleCards(scored, related, effective).length < THIN_SEARCH_CARD_TARGET &&
+          remainingRunTime() > WIDEN_MIN_REMAINING_MS
+        ) {
+          const answered = (source: string) =>
+            diagnostics.some(
+              (entry) =>
+                entry.source === source && ['ok', 'partial', 'empty'].includes(entry.status),
+            );
+          const googleToken = nextPage.get('Google Jobs');
+          const jSearchToken = nextPage.get('JSearch');
+          const jSearchExtra = answered('JSearch')
+            ? [
+                ...(jSearchToken
+                  ? [
+                      () =>
+                        searchJSearch(
+                          jSearchQueries[0] ?? primaryProviderQuery,
+                          providerLocation,
+                          effective.company,
+                          effective.season,
+                          { token: jSearchToken },
+                        ),
+                    ]
+                  : []),
+                ...fields.map(
+                  (field) => () =>
+                    searchJSearch(`${field} internship`, providerLocation, null, effective.season),
+                ),
+              ]
+            : [];
+          const more = await Promise.all([
+            ...(googleToken
+              ? [
+                  runSource(
+                    'Google Jobs (more results)',
+                    () =>
+                      searchGoogleJobs(
+                        primaryProviderQuery,
+                        providerLocation,
+                        effective.company,
+                        effective.season,
+                        { token: googleToken },
+                      ),
+                    { bestEffort: true },
+                  ),
+                ]
+              : []),
+            ...(jSearchExtra.length > 0
+              ? [
+                  runSource(
+                    'JSearch (more results)',
+                    () => flat(jSearchExtra.map((request) => request())),
+                    { bestEffort: true },
+                  ),
+                ]
+              : []),
+          ]);
+          diagnostics.push(...more.map((entry) => entry.diagnostic));
+          const added = more.flatMap((entry) => entry.results);
+          if (added.length > 0) {
+            raw = [...raw, ...added];
+            scored = scoreAndFilterResults(raw, scoring);
+            related = relatedFieldMatches(raw, scoring, fields, scored);
+          }
+        }
+        widenedWith = fields.filter((field) =>
+          related.some((result) => result.relatedField === field),
+        );
+      }
+
+      const cards = assembleCards(scored, related, effective);
       const results = typeof effective.limit === 'number' ? cards.slice(0, effective.limit) : cards;
       const summary = summarizeDiagnostics(
         diagnostics,
@@ -6459,7 +6748,8 @@ export async function searchInternshipsDetailed(
       return {
         results,
         diagnostics: { ...summary, durationMs: Date.now() - started, sources: diagnostics },
-        interpretation,
+        interpretation:
+          widenedWith.length > 0 ? { ...interpretation, widenedWith } : interpretation,
       };
     });
   } finally {
@@ -6493,15 +6783,25 @@ export const __testing = {
   filterLikeSearch: (raw: InternshipSearchResult[], options: SearchOptions) => {
     const { effective, modalityPreference } = deriveEffectiveSearch(options);
     const effectiveQuery = effective.query.trim() || 'internship';
-    const scored = scoreAndFilterResults(raw, {
+    const scoring: ScoringContext = {
       options: effective,
       query: effectiveQuery,
       queryTerms: roleMatchTermsFor(effectiveQuery),
       profileSignals: [],
       profileLocations: [],
       modalityPreference,
-    });
-    const sorted = sortResults(flagOlderListings(dedupe(scored)), effective.sort);
-    return effective.groupLocations ? groupByRole(sorted) : sorted;
+    };
+    const scored = scoreAndFilterResults(raw, scoring);
+    const widen =
+      effective.widen &&
+      shouldWidenSearch({
+        cardCount: assembleCards(scored, [], effective).length,
+        query: effectiveQuery,
+        company: effective.company,
+      });
+    const related = widen
+      ? relatedFieldMatches(raw, scoring, relatedFieldsFor(effectiveQuery), scored)
+      : [];
+    return assembleCards(scored, related, effective);
   },
 };
