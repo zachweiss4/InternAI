@@ -27,26 +27,27 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Missing ?q= param or company filter' }, { status: 400 });
   }
 
+  // Searching needs an account: every search spends paid provider requests, and
+  // the daily limit can only be counted per user.
   const user = await getSessionUser();
-  let isPaid = false;
+  if (!user) {
+    return NextResponse.json({ paywallReason: 'unauthenticated' }, { status: 402 });
+  }
 
-  if (user) {
-    const subscription = await prisma.userSubscription.findUnique({
-      where: { userId: user.id },
+  const subscription = await prisma.userSubscription.findUnique({
+    where: { userId: user.id },
+  });
+  const isPaid =
+    subscription?.status === 'active' &&
+    (subscription?.plan === 'basic' || subscription?.plan === 'premium');
+
+  if (!isPaid) {
+    const today = utcDateString();
+    const quota = await prisma.searchQuota.findUnique({
+      where: { userId_date: { userId: user.id, date: today } },
     });
-
-    isPaid =
-      subscription?.status === 'active' &&
-      (subscription?.plan === 'basic' || subscription?.plan === 'premium');
-
-    if (!isPaid) {
-      const today = utcDateString();
-      const quota = await prisma.searchQuota.findUnique({
-        where: { userId_date: { userId: user.id, date: today } },
-      });
-      if ((quota?.count ?? 0) >= FREE_DAILY_LIMIT) {
-        return NextResponse.json({ paywallReason: 'quota_exceeded' }, { status: 402 });
-      }
+    if ((quota?.count ?? 0) >= FREE_DAILY_LIMIT) {
+      return NextResponse.json({ paywallReason: 'quota_exceeded' }, { status: 402 });
     }
   }
 
@@ -55,24 +56,23 @@ export async function GET(request: Request) {
   const sortParam = searchParams.get('sort');
   const sort = sortParam === 'newest' ? 'newest' : 'relevance';
   const profileMatch = searchParams.get('profileMatch') === 'true';
-  const profile =
-    user && profileMatch
-      ? await prisma.userProfile.findUnique({
-          where: { userId: user.id },
-          select: {
-            university: true,
-            graduationYear: true,
-            jobKeywords: true,
-            resumeText: true,
-            major: true,
-            gpa: true,
-            skills: true,
-            targetRoles: true,
-            targetLocations: true,
-            sponsorshipRequired: true,
-          },
-        })
-      : null;
+  const profile = profileMatch
+    ? await prisma.userProfile.findUnique({
+        where: { userId: user.id },
+        select: {
+          university: true,
+          graduationYear: true,
+          jobKeywords: true,
+          resumeText: true,
+          major: true,
+          gpa: true,
+          skills: true,
+          targetRoles: true,
+          targetLocations: true,
+          sponsorshipRequired: true,
+        },
+      })
+    : null;
   const {
     results: jobs,
     diagnostics,
@@ -110,7 +110,7 @@ export async function GET(request: Request) {
     );
   }
 
-  if (user && !isPaid) {
+  if (!isPaid) {
     const today = utcDateString();
     await prisma.searchQuota.upsert({
       where: { userId_date: { userId: user.id, date: today } },
