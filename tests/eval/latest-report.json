@@ -1,139 +1,139 @@
 [
   {
     "query": "software engineering",
-    "ms": 14097,
+    "ms": 28105,
     "prod": {
-      "n": 113,
-      "relevant": 46,
-      "irrelevant": 28,
-      "ambiguous": 39,
-      "precision": 0.6216216216216216
-    },
-    "next": {
-      "n": 52,
-      "relevant": 45,
+      "n": 40,
+      "relevant": 39,
       "irrelevant": 0,
-      "ambiguous": 7,
+      "ambiguous": 1,
       "precision": 1
     },
-    "droppedGood": 1,
-    "poolRecall": 0.8620689655172413
+    "next": {
+      "n": 40,
+      "relevant": 39,
+      "irrelevant": 0,
+      "ambiguous": 1,
+      "precision": 1
+    },
+    "droppedGood": 0,
+    "poolRecall": 0.8538461538461538
   },
   {
     "query": "swe",
-    "ms": 6535,
+    "ms": 6871,
     "prod": {
-      "n": 73,
-      "relevant": 45,
-      "irrelevant": 17,
-      "ambiguous": 11,
-      "precision": 0.7258064516129032
+      "n": 40,
+      "relevant": 39,
+      "irrelevant": 0,
+      "ambiguous": 1,
+      "precision": 1
     },
     "next": {
-      "n": 50,
-      "relevant": 45,
+      "n": 40,
+      "relevant": 39,
       "irrelevant": 0,
-      "ambiguous": 5,
+      "ambiguous": 1,
       "precision": 1
     },
     "droppedGood": 0,
-    "poolRecall": 0.8620689655172413
+    "poolRecall": 0.8538461538461538
   },
   {
     "query": "sde",
-    "ms": 6432,
+    "ms": 8438,
     "prod": {
-      "n": 68,
-      "relevant": 41,
-      "irrelevant": 16,
-      "ambiguous": 11,
-      "precision": 0.7192982456140351
+      "n": 40,
+      "relevant": 39,
+      "irrelevant": 0,
+      "ambiguous": 1,
+      "precision": 1
     },
     "next": {
-      "n": 46,
-      "relevant": 41,
+      "n": 40,
+      "relevant": 39,
       "irrelevant": 0,
-      "ambiguous": 5,
+      "ambiguous": 1,
       "precision": 1
     },
     "droppedGood": 0,
-    "poolRecall": 0.8620689655172413
+    "poolRecall": 0.8538461538461538
   },
   {
     "query": "front-end developer",
-    "ms": 7714,
+    "ms": 8456,
     "prod": {
-      "n": 73,
-      "relevant": 1,
-      "irrelevant": 19,
-      "ambiguous": 53,
-      "precision": 0.05
-    },
-    "next": {
-      "n": 50,
+      "n": 40,
       "relevant": 1,
       "irrelevant": 0,
-      "ambiguous": 49,
+      "ambiguous": 39,
+      "precision": 1
+    },
+    "next": {
+      "n": 40,
+      "relevant": 1,
+      "irrelevant": 0,
+      "ambiguous": 39,
       "precision": 1
     },
     "droppedGood": 0,
-    "poolRecall": 1
+    "poolRecall": 0.6
   },
   {
     "query": "data analytics",
-    "ms": 6538,
+    "ms": 4334,
     "prod": {
-      "n": 11,
-      "relevant": 5,
-      "irrelevant": 5,
-      "ambiguous": 1,
-      "precision": 0.5
+      "n": 40,
+      "relevant": 37,
+      "irrelevant": 0,
+      "ambiguous": 3,
+      "precision": 1
     },
     "next": {
-      "n": 6,
-      "relevant": 5,
+      "n": 40,
+      "relevant": 37,
       "irrelevant": 0,
-      "ambiguous": 1,
+      "ambiguous": 3,
       "precision": 1
     },
     "droppedGood": 0,
-    "poolRecall": 0.625
+    "poolRecall": 0.9148936170212766
   },
   {
     "query": "business intelligence",
-    "ms": 6159,
+    "ms": 7796,
     "prod": {
-      "n": 11,
-      "relevant": 5,
-      "irrelevant": 5,
-      "ambiguous": 1,
-      "precision": 0.5
+      "n": 40,
+      "relevant": 37,
+      "irrelevant": 0,
+      "ambiguous": 3,
+      "precision": 1
     },
     "next": {
-      "n": 6,
-      "relevant": 5,
+      "n": 40,
+      "relevant": 37,
       "irrelevant": 0,
-      "ambiguous": 1,
+      "ambiguous": 3,
       "precision": 1
     },
     "droppedGood": 0,
-    "poolRecall": 0.625
+    "poolRecall": 0.9148936170212766
   },
   {
     "query": "data science",
-    "ms": 6120,
+    "ms": 10275,
     "prod": {
-      "n": 28,
-      "relevant": 9,
-      "irrelevant": 5,
-      "ambiguous": 14,
-      "precision": 0.6428571428571429
+      "n": 40,
+      "relevant": 21,
+      "irrelevant": 0,
+      "ambiguous": 19,
+      "precision": 1
     },
     "next": {
-      "n": 22,
-      "relevant": 9,
+      "n": 40,
+      "relevant": 21,
       "irrelevant": 0,
-      "ambiguous": 13,
+      "ambiguous": 19,
       "precision": 1
     },
     "droppedGood": 0,
@@ -141,179 +141,179 @@
   },
   {
     "query": "machine learning",
-    "ms": 6653,
+    "ms": 8148,
     "prod": {
-      "n": 38,
-      "relevant": 27,
-      "irrelevant": 7,
-      "ambiguous": 4,
-      "precision": 0.7941176470588235
+      "n": 40,
+      "relevant": 32,
+      "irrelevant": 1,
+      "ambiguous": 7,
+      "precision": 0.9696969696969697
     },
     "next": {
-      "n": 29,
-      "relevant": 27,
+      "n": 39,
+      "relevant": 32,
       "irrelevant": 0,
-      "ambiguous": 2,
+      "ambiguous": 7,
       "precision": 1
     },
     "droppedGood": 0,
-    "poolRecall": 1
+    "poolRecall": 0.9866666666666667
   },
   {
     "query": "ai",
-    "ms": 5880,
+    "ms": 8225,
     "prod": {
-      "n": 164,
-      "relevant": 39,
-      "irrelevant": 108,
-      "ambiguous": 17,
-      "precision": 0.2653061224489796
+      "n": 40,
+      "relevant": 32,
+      "irrelevant": 1,
+      "ambiguous": 7,
+      "precision": 0.9696969696969697
     },
     "next": {
-      "n": 43,
-      "relevant": 39,
+      "n": 39,
+      "relevant": 32,
       "irrelevant": 0,
-      "ambiguous": 4,
+      "ambiguous": 7,
       "precision": 1
+    },
+    "droppedGood": 0,
+    "poolRecall": 0.9866666666666667
+  },
+  {
+    "query": "product management",
+    "ms": 4737,
+    "prod": {
+      "n": 40,
+      "relevant": 32,
+      "irrelevant": 1,
+      "ambiguous": 7,
+      "precision": 0.9696969696969697
+    },
+    "next": {
+      "n": 40,
+      "relevant": 32,
+      "irrelevant": 1,
+      "ambiguous": 7,
+      "precision": 0.9696969696969697
     },
     "droppedGood": 0,
     "poolRecall": 1
   },
   {
-    "query": "product management",
-    "ms": 5668,
-    "prod": {
-      "n": 24,
-      "relevant": 13,
-      "irrelevant": 8,
-      "ambiguous": 3,
-      "precision": 0.6190476190476191
-    },
-    "next": {
-      "n": 15,
-      "relevant": 13,
-      "irrelevant": 0,
-      "ambiguous": 2,
-      "precision": 1
-    },
-    "droppedGood": 0,
-    "poolRecall": 0.9285714285714286
-  },
-  {
     "query": "apm",
-    "ms": 6467,
+    "ms": 8239,
     "prod": {
-      "n": 21,
-      "relevant": 13,
-      "irrelevant": 5,
-      "ambiguous": 3,
-      "precision": 0.7222222222222222
+      "n": 40,
+      "relevant": 32,
+      "irrelevant": 1,
+      "ambiguous": 7,
+      "precision": 0.9696969696969697
     },
     "next": {
-      "n": 15,
-      "relevant": 13,
-      "irrelevant": 0,
-      "ambiguous": 2,
-      "precision": 1
+      "n": 40,
+      "relevant": 32,
+      "irrelevant": 1,
+      "ambiguous": 7,
+      "precision": 0.9696969696969697
     },
     "droppedGood": 0,
-    "poolRecall": 0.9285714285714286
+    "poolRecall": 1
   },
   {
     "query": "mechanical engineering",
-    "ms": 6255,
+    "ms": 60054,
     "prod": {
-      "n": 115,
-      "relevant": 3,
-      "irrelevant": 29,
-      "ambiguous": 83,
-      "precision": 0.09375
+      "n": 40,
+      "relevant": 35,
+      "irrelevant": 2,
+      "ambiguous": 3,
+      "precision": 0.9459459459459459
     },
     "next": {
-      "n": 3,
-      "relevant": 3,
-      "irrelevant": 0,
-      "ambiguous": 0,
-      "precision": 1
+      "n": 40,
+      "relevant": 35,
+      "irrelevant": 2,
+      "ambiguous": 3,
+      "precision": 0.9459459459459459
     },
     "droppedGood": 0,
-    "poolRecall": 0.3333333333333333
+    "poolRecall": 0.9210526315789473
   },
   {
     "query": "electrical engineering",
-    "ms": 6352,
+    "ms": 8191,
     "prod": {
-      "n": 133,
-      "relevant": 12,
-      "irrelevant": 34,
-      "ambiguous": 87,
-      "precision": 0.2608695652173913
-    },
-    "next": {
-      "n": 11,
-      "relevant": 11,
+      "n": 40,
+      "relevant": 39,
       "irrelevant": 0,
-      "ambiguous": 0,
+      "ambiguous": 1,
       "precision": 1
     },
-    "droppedGood": 1,
-    "poolRecall": 0.9583333333333334
-  },
-  {
-    "query": "finance",
-    "ms": 5820,
-    "prod": {
-      "n": 43,
-      "relevant": 20,
-      "irrelevant": 14,
-      "ambiguous": 9,
-      "precision": 0.5882352941176471
-    },
     "next": {
-      "n": 28,
-      "relevant": 20,
+      "n": 40,
+      "relevant": 39,
       "irrelevant": 0,
-      "ambiguous": 8,
+      "ambiguous": 1,
       "precision": 1
     },
     "droppedGood": 0,
-    "poolRecall": 0.9629629629629629
+    "poolRecall": 0.9019607843137255
+  },
+  {
+    "query": "finance",
+    "ms": 4197,
+    "prod": {
+      "n": 40,
+      "relevant": 36,
+      "irrelevant": 1,
+      "ambiguous": 3,
+      "precision": 0.972972972972973
+    },
+    "next": {
+      "n": 40,
+      "relevant": 36,
+      "irrelevant": 1,
+      "ambiguous": 3,
+      "precision": 0.972972972972973
+    },
+    "droppedGood": 0,
+    "poolRecall": 0.96
   },
   {
     "query": "accounting",
-    "ms": 6103,
+    "ms": 7784,
     "prod": {
-      "n": 43,
-      "relevant": 8,
-      "irrelevant": 18,
-      "ambiguous": 17,
-      "precision": 0.3076923076923077
+      "n": 40,
+      "relevant": 39,
+      "irrelevant": 1,
+      "ambiguous": 0,
+      "precision": 0.975
     },
     "next": {
-      "n": 8,
-      "relevant": 8,
-      "irrelevant": 0,
+      "n": 40,
+      "relevant": 39,
+      "irrelevant": 1,
       "ambiguous": 0,
-      "precision": 1
+      "precision": 0.975
     },
     "droppedGood": 0,
     "poolRecall": 1
   },
   {
     "query": "marketing",
-    "ms": 6102,
+    "ms": 60050,
     "prod": {
-      "n": 44,
-      "relevant": 15,
-      "irrelevant": 13,
-      "ambiguous": 16,
-      "precision": 0.5357142857142857
+      "n": 40,
+      "relevant": 32,
+      "irrelevant": 0,
+      "ambiguous": 8,
+      "precision": 1
     },
     "next": {
-      "n": 31,
-      "relevant": 15,
+      "n": 40,
+      "relevant": 32,
       "irrelevant": 0,
-      "ambiguous": 16,
+      "ambiguous": 8,
       "precision": 1
     },
     "droppedGood": 0,
@@ -321,19 +321,19 @@
   },
   {
     "query": "ux design",
-    "ms": 6037,
+    "ms": 8218,
     "prod": {
-      "n": 18,
-      "relevant": 12,
-      "irrelevant": 3,
-      "ambiguous": 3,
-      "precision": 0.8
+      "n": 40,
+      "relevant": 34,
+      "irrelevant": 0,
+      "ambiguous": 6,
+      "precision": 1
     },
     "next": {
-      "n": 14,
-      "relevant": 12,
+      "n": 40,
+      "relevant": 34,
       "irrelevant": 0,
-      "ambiguous": 2,
+      "ambiguous": 6,
       "precision": 1
     },
     "droppedGood": 0,
@@ -341,19 +341,19 @@
   },
   {
     "query": "cybersecurity",
-    "ms": 5912,
+    "ms": 11425,
     "prod": {
-      "n": 7,
-      "relevant": 2,
-      "irrelevant": 1,
-      "ambiguous": 4,
-      "precision": 0.6666666666666666
+      "n": 40,
+      "relevant": 39,
+      "irrelevant": 0,
+      "ambiguous": 1,
+      "precision": 1
     },
     "next": {
-      "n": 4,
-      "relevant": 2,
+      "n": 40,
+      "relevant": 39,
       "irrelevant": 0,
-      "ambiguous": 2,
+      "ambiguous": 1,
       "precision": 1
     },
     "droppedGood": 0,
@@ -361,162 +361,202 @@
   },
   {
     "query": "product management or data science",
-    "ms": 5479,
+    "ms": 4846,
     "prod": {
-      "n": 24,
-      "relevant": 13,
-      "irrelevant": 9,
-      "ambiguous": 2,
-      "precision": 0.5909090909090909
+      "n": 40,
+      "relevant": 23,
+      "irrelevant": 1,
+      "ambiguous": 16,
+      "precision": 0.9583333333333334
     },
     "next": {
-      "n": 14,
-      "relevant": 13,
+      "n": 40,
+      "relevant": 23,
+      "irrelevant": 1,
+      "ambiguous": 16,
+      "precision": 0.9583333333333334
+    },
+    "droppedGood": 0,
+    "poolRecall": 1
+  },
+  {
+    "query": "sofware enginering",
+    "ms": 5093,
+    "prod": {
+      "n": 40,
+      "relevant": 39,
+      "irrelevant": 0,
+      "ambiguous": 1,
+      "precision": 1
+    },
+    "next": {
+      "n": 40,
+      "relevant": 39,
       "irrelevant": 0,
       "ambiguous": 1,
       "precision": 1
     },
     "droppedGood": 0,
-    "poolRecall": 0.96
-  },
-  {
-    "query": "sofware enginering",
-    "ms": 6214,
-    "prod": {
-      "n": 0,
-      "relevant": 0,
-      "irrelevant": 0,
-      "ambiguous": 0,
-      "precision": null
-    },
-    "next": {
-      "n": 0,
-      "relevant": 0,
-      "irrelevant": 0,
-      "ambiguous": 0,
-      "precision": null
-    },
-    "droppedGood": 0,
-    "poolRecall": 0.8620689655172413
+    "poolRecall": 0.8538461538461538
   },
   {
     "query": "data science @ Florida",
-    "ms": 3160,
+    "ms": 8049,
     "prod": {
-      "n": 0,
-      "relevant": 0,
+      "n": 19,
+      "relevant": 17,
       "irrelevant": 0,
-      "ambiguous": 0,
-      "precision": null
+      "ambiguous": 2,
+      "precision": 1
     },
     "next": {
-      "n": 0,
-      "relevant": 0,
+      "n": 18,
+      "relevant": 17,
       "irrelevant": 0,
-      "ambiguous": 0,
-      "precision": null
+      "ambiguous": 1,
+      "precision": 1
     },
     "droppedGood": 0,
-    "poolRecall": null
+    "poolRecall": 1
   },
   {
     "query": "software engineering @ Remote",
-    "ms": 3457,
+    "ms": 7436,
     "prod": {
-      "n": 16,
-      "relevant": 2,
-      "irrelevant": 14,
+      "n": 26,
+      "relevant": 24,
+      "irrelevant": 2,
       "ambiguous": 0,
-      "precision": 0.125
+      "precision": 0.9230769230769231
     },
     "next": {
-      "n": 2,
-      "relevant": 2,
-      "irrelevant": 0,
+      "n": 26,
+      "relevant": 24,
+      "irrelevant": 2,
       "ambiguous": 0,
-      "precision": 1
+      "precision": 0.9230769230769231
     },
     "droppedGood": 0,
     "poolRecall": 1
   },
   {
     "query": "software engineering @ Texas",
-    "ms": 6345,
+    "ms": 9064,
     "prod": {
-      "n": 1,
-      "relevant": 0,
-      "irrelevant": 0,
-      "ambiguous": 1,
-      "precision": null
-    },
-    "next": {
-      "n": 0,
-      "relevant": 0,
+      "n": 25,
+      "relevant": 25,
       "irrelevant": 0,
       "ambiguous": 0,
-      "precision": null
+      "precision": 1
+    },
+    "next": {
+      "n": 25,
+      "relevant": 25,
+      "irrelevant": 0,
+      "ambiguous": 0,
+      "precision": 1
     },
     "droppedGood": 0,
-    "poolRecall": 0.5
+    "poolRecall": 0.9090909090909091
   },
   {
     "query": "software engineering @ New York",
-    "ms": 3795,
+    "ms": 8394,
     "prod": {
-      "n": 22,
-      "relevant": 14,
+      "n": 40,
+      "relevant": 40,
       "irrelevant": 0,
-      "ambiguous": 8,
+      "ambiguous": 0,
       "precision": 1
     },
     "next": {
-      "n": 14,
-      "relevant": 14,
+      "n": 40,
+      "relevant": 40,
       "irrelevant": 0,
       "ambiguous": 0,
       "precision": 1
     },
     "droppedGood": 0,
-    "poolRecall": 1
+    "poolRecall": 0.9565217391304348
   },
   {
     "query": "internship",
-    "ms": 4488,
+    "ms": 7653,
     "prod": {
-      "n": 241,
-      "relevant": 133,
-      "irrelevant": 55,
-      "ambiguous": 53,
-      "precision": 0.7074468085106383
+      "n": 40,
+      "relevant": 38,
+      "irrelevant": 0,
+      "ambiguous": 2,
+      "precision": 1
     },
     "next": {
-      "n": 162,
-      "relevant": 133,
+      "n": 40,
+      "relevant": 38,
       "irrelevant": 0,
-      "ambiguous": 29,
+      "ambiguous": 2,
       "precision": 1
     },
     "droppedGood": 0,
-    "poolRecall": 1
+    "poolRecall": 0.9980276134122288
   },
   {
     "query": "software engineering (worldwide)",
-    "ms": 5163,
+    "ms": 8740,
     "prod": {
-      "n": 147,
-      "relevant": 100,
-      "irrelevant": 5,
-      "ambiguous": 42,
-      "precision": 0.9523809523809523
-    },
-    "next": {
-      "n": 99,
-      "relevant": 99,
+      "n": 40,
+      "relevant": 40,
       "irrelevant": 0,
       "ambiguous": 0,
       "precision": 1
     },
-    "droppedGood": 1,
-    "poolRecall": 0.9307692307692308
+    "next": {
+      "n": 40,
+      "relevant": 40,
+      "irrelevant": 0,
+      "ambiguous": 0,
+      "precision": 1
+    },
+    "droppedGood": 0,
+    "poolRecall": 0.874251497005988
+  },
+  {
+    "query": "business technology @ Miami, FL",
+    "ms": 6144,
+    "prod": {
+      "n": 3,
+      "relevant": 0,
+      "irrelevant": 0,
+      "ambiguous": 3,
+      "precision": null
+    },
+    "next": {
+      "n": 3,
+      "relevant": 0,
+      "irrelevant": 0,
+      "ambiguous": 3,
+      "precision": null
+    },
+    "droppedGood": 0,
+    "poolRecall": 0
+  },
+  {
+    "query": "accounting @ Remote",
+    "ms": 4191,
+    "prod": {
+      "n": 24,
+      "relevant": 24,
+      "irrelevant": 0,
+      "ambiguous": 0,
+      "precision": 1
+    },
+    "next": {
+      "n": 24,
+      "relevant": 24,
+      "irrelevant": 0,
+      "ambiguous": 0,
+      "precision": 1
+    },
+    "droppedGood": 0,
+    "poolRecall": 1
   }
 ]

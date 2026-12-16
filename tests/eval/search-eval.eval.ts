@@ -2,9 +2,10 @@
  * Offline search-quality evaluation.
  *
  * Replays a captured snapshot of real production results (internai.dev,
- * 2026-12-14, before this change) through the current filtering + ranking
- * code and grades both with an independent title/location rubric
- * (tests/eval/rubric.ts). Writes tests/eval/latest-report.md.
+ * 2026-12-15, commit 574d1ef, before the search improvements) through the
+ * current filtering + ranking code and grades both with an independent
+ * title/location rubric (tests/eval/rubric.ts). Writes tests/eval/latest-report.md.
+ * The clock is pinned to the capture time so listing ages do not drift.
  *
  * What it measures: precision of what each query returns, how many
  * rubric-relevant listings the new code drops (regressions), and recall of
@@ -21,7 +22,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
 
 import { __testing, type InternshipSearchResult } from '@/lib/search/internships';
-import snapshot from './fixtures/production-snapshot-2026-12-14.json';
+import snapshot from './fixtures/production-snapshot-2026-12-15.json';
 import {
   type EvalListing,
   type Label,
@@ -31,19 +32,23 @@ import {
 } from './rubric';
 
 type Params = { q: string; location?: string; includeNonUs?: string };
-type Row = [Params, number, number[]];
+type Row = [Params, number, number[], number];
+
+const capturedAt = new Date(snapshot.capturedAt).getTime();
 
 const corpus: EvalListing[] = (snapshot.corpus as unknown[][]).map((entry, index) => {
-  const [title, company, location, source, host, modality, salaryMin, salaryMax] = entry as [
-    string,
-    string,
-    string,
-    string,
-    string,
-    EvalListing['modality'],
-    number?,
-    number?,
-  ];
+  const [title, company, location, source, host, modality, salaryMin, salaryMax, ageDays] =
+    entry as [
+      string,
+      string,
+      string,
+      string,
+      string,
+      EvalListing['modality'],
+      number | null,
+      number | null,
+      number | null,
+    ];
   return {
     id: `eval-${index}`,
     title,
@@ -53,8 +58,14 @@ const corpus: EvalListing[] = (snapshot.corpus as unknown[][]).map((entry, index
     // A posting-detail-shaped path, so URL heuristics treat it like the real link it replaces.
     applyUrl: `https://${host}/jobs/${700000 + index}`,
     modality,
-    salaryMin,
-    salaryMax,
+    salaryMin: salaryMin ?? undefined,
+    salaryMax: salaryMax ?? undefined,
+    host,
+    ageDays,
+    postedAt:
+      typeof ageDays === 'number'
+        ? new Date(capturedAt - ageDays * 86_400_000).toISOString()
+        : undefined,
   };
 });
 
@@ -67,6 +78,7 @@ function toResult(listing: EvalListing): InternshipSearchResult {
     applyUrl: listing.applyUrl,
     source: listing.source as InternshipSearchResult['source'],
     modality: listing.modality,
+    postedAt: listing.postedAt,
     salaryMin: listing.salaryMin,
     salaryMax: listing.salaryMax,
     description: '',
@@ -82,13 +94,15 @@ function overallLabel(params: Params, listing: EvalListing): Label {
   return 'relevant';
 }
 
-function runNew(params: Params, listings: EvalListing[]): EvalListing[] {
+/** `asShown` adds what the search page asks for: one card per role across locations. */
+function runNew(params: Params, listings: EvalListing[], asShown = false): EvalListing[] {
   const byId = new Map(listings.map((listing) => [listing.id, listing]));
   const results = __testing.filterLikeSearch(listings.map(toResult), {
     query: params.q,
     location: params.location ?? null,
     includeNonUs: params.includeNonUs === 'true',
     sort: 'relevance',
+    ...(asShown ? { groupLocations: true } : {}),
   });
   return results.flatMap((result) => {
     const listing = byId.get(result.id);
@@ -181,7 +195,10 @@ describe('presentation metrics', () => {
 
 describe('search quality evaluation (offline replay)', () => {
   it('replays the production snapshot and writes the report', () => {
+    vi.setSystemTime(new Date(snapshot.capturedAt));
     const rows = snapshot.rows as unknown as Row[];
+    const presentation: string[] = [];
+    const presentationTotals = { prod: [0, 0, 0, 0], next: [0, 0, 0, 0] };
     const lines: string[] = [];
     const summary: Array<Record<string, unknown>> = [];
     let totalProdRelevant = 0;
@@ -190,13 +207,13 @@ describe('search quality evaluation (offline replay)', () => {
     lines.push(
       '# Search quality evaluation (offline replay)',
       '',
-      `Snapshot: \`tests/eval/fixtures/production-snapshot-2026-12-14.json\` — ${corpus.length} unique listings that production (commit 27d5894) returned for ${rows.length} queries on ${snapshot.capturedAt}.`,
+      `Snapshot: \`tests/eval/fixtures/production-snapshot-2026-12-15.json\` — ${corpus.length} unique listings: the first 40 results production (commit ${snapshot.commit}) returned for each of ${rows.length} queries on ${snapshot.capturedAt}.`,
       'Grading: independent title/location rubric in `tests/eval/rubric.ts` (heuristic, written by Claude; not human judgments). "Ambiguous" items are excluded from precision. Rubric v2 (see its header) fixed two rubric bugs found while reviewing v1 output: bare state-like codes ("DE-Berlin", "Montreal, QC, CA") were read as U.S. states, and cross-field matches (bare "data" for analytics, data science for ML, generic "hardware" for mechanical) were counted as relevant instead of ambiguous.',
       '',
       '- **Prod** = what production returned for the query.',
       '- **New (same)** = the new filter/ranking applied to exactly the listings production returned.',
       '- **Dropped good** = rubric-relevant listings production returned that the new code removes (potential regressions; listed below).',
-      '- **Pool recall** = share of rubric-relevant listings in the whole 497-listing pool that the new filter keeps for that query. Production cannot be scored the same way (its candidates came from providers, not this pool).',
+      `- **Pool recall** = share of rubric-relevant listings in the whole ${corpus.length}-listing pool that the new filter keeps for that query. Production cannot be scored the same way (its candidates came from providers, not this pool).`,
       '',
       '| Query | Prod n | Prod precision | Prod irrelevant | New n | New precision | New irrelevant | Dropped good | Pool relevant | New pool recall |',
       '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|',
@@ -208,6 +225,23 @@ describe('search quality evaluation (offline replay)', () => {
         const listing = corpus[index];
         return listing ? [listing] : [];
       });
+      const shownBefore = presentationMetrics(prodListings);
+      const shownAfter = presentationMetrics(runNew(params, prodListings, true));
+      const cells = (metrics: typeof shownBefore) => [
+        metrics.aggregatorTop50,
+        metrics.siteNameCompany,
+        metrics.roleRepeats,
+        metrics.olderTop50,
+      ];
+      cells(shownBefore).forEach((value, index) => {
+        presentationTotals.prod[index] = (presentationTotals.prod[index] ?? 0) + value;
+      });
+      cells(shownAfter).forEach((value, index) => {
+        presentationTotals.next[index] = (presentationTotals.next[index] ?? 0) + value;
+      });
+      presentation.push(
+        `| ${label(params)} | ${cells(shownBefore).join(' | ')} | ${cells(shownAfter).join(' | ')} |`,
+      );
       const prod = counts(params, prodListings);
       const kept = runNew(params, prodListings);
       const next = counts(params, kept);
@@ -271,10 +305,20 @@ describe('search quality evaluation (offline replay)', () => {
       '',
       `Across all queries production returned ${totalProdRelevant} rubric-relevant listings; the new code drops ${totalDroppedRelevant} of them (reviewed below).`,
       '',
+      '## Presentation metrics',
+      '',
+      'What a person sees in the first 40 results, before (as production returned them) and after (the same listings through the current code, one card per role as the search page shows them). Job-board links = apply link on an aggregator such as Indeed or JobLeads; job-site name = a card whose company is "LinkedIn", "Indeed" and so on; repeated role = an extra card with the same company and title; older = posted 60 or more days before the capture. The replay cannot show the live effect of employer-link preference (it has one link per listing), so the live before/after table in CLAUDE-CHANGELOG.md is the fuller measure.',
+      '',
+      '| Query | Prod job-board links | Prod job-site name | Prod repeated role | Prod older | New job-board links | New job-site name | New repeated role | New older |',
+      '|---|---:|---:|---:|---:|---:|---:|---:|---:|',
+      ...presentation,
+      `| **Total** | ${presentationTotals.prod.join(' | ')} | ${presentationTotals.next.join(' | ')} |`,
+      '',
       '## Per-query differences',
       '',
       ...details,
     );
+    vi.useRealTimers();
 
     writeFileSync(new URL('./latest-report.md', import.meta.url), `${lines.join('\n')}\n`);
     writeFileSync(

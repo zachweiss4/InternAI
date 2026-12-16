@@ -103,6 +103,11 @@ const RULES: Record<string, { relevant: RegExp; ambiguous?: RegExp }> = {
       /\b(ux|user experience|ui|product design\w*|interaction design\w*|visual design\w*|designer|user research\w*|ui\/ux|ux\/ui|graphic design\w*)\b/i,
     ambiguous: /\b(design|creative|front[- ]?end)\b/i,
   },
+  businesstech: {
+    relevant:
+      /\b(business technology|information systems?|management information|mis|it|information technology|technology analyst|business systems?|systems? analyst|digital technology)\b/i,
+    ambiguous: /\b(technology|tech|business analyst|data|digital|analyst|systems?)\b/i,
+  },
   security: {
     relevant:
       /\b(security|cyber\w*|infosec|threat|soc|penetration|vulnerability|identity|offensive|defensive|incident response|grc)\b/i,
@@ -130,6 +135,7 @@ export const QUERY_RUBRIC: Record<string, string[]> = {
   marketing: ['marketing'],
   'ux design': ['ux'],
   cybersecurity: ['security'],
+  'business technology': ['businesstech'],
   'product management or data science': ['pm', 'datascience'],
   internship: [],
 };
@@ -228,6 +234,7 @@ const PLACE_RULES: Record<string, RegExp> = {
   Texas:
     /\b(texas|austin|dallas|houston|san antonio|plano|irving|fort worth|richardson)\b|,\s*TX\b/i,
   'New York': /\b(new york|nyc|brooklyn|manhattan|queens|bronx)\b|,\s*NY\b/i,
+  'Miami, FL': /\bmiami\b/i,
 };
 
 /** Whether a listing satisfies the requested location filter, per the rubric. */
