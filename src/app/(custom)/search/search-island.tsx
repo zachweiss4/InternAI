@@ -29,6 +29,7 @@ import {
   SearchResponseSchema,
   SearchUnavailableResponseSchema,
 } from '@/lib/contracts/search';
+import { groupIds, isGroupMarked } from '@/lib/search/result-groups';
 import { formatPostingAge, postingDateTimestamp } from '@/lib/search/result-normalization';
 import { formatSalary } from '@/lib/search/salary';
 
@@ -262,7 +263,7 @@ function ResultCard({
   result: InternshipResult;
   isApplied: boolean;
   isSaved: boolean;
-  onApply: () => Promise<void>;
+  onApply: (target: { id: string; applyUrl: string }) => Promise<void>;
   onSave: () => Promise<void>;
   onUnsave: () => Promise<void>;
 }) {
@@ -271,15 +272,23 @@ function ResultCard({
   // Salary is labelled with the provider's pay period; it was previously always "/mo",
   // which mislabelled annual (Adzuna, TheirStack) and hourly amounts.
   const salary = formatSalary(result.salaryMin, result.salaryMax, result.salaryPeriod);
-  const posted = formatPostingAge(result.postedAt);
+  // The location whose link the person last opened on a grouped card; "Mark as Applied"
+  // records that location's listing rather than the card's first one.
+  const [opened, setOpened] = useState<{ id: string; location: string; applyUrl: string } | null>(
+    null,
+  );
+  const posted = `${formatPostingAge(result.postedAt)}${result.ageFlag === 'older' ? ', may be closed' : ''}`;
   const location = displayLocation(result.location);
+  const otherLocations = result.otherLocations ?? [];
+  const otherLocationCount = result.otherLocationCount ?? otherLocations.length;
+  const unlistedLocations = otherLocationCount - otherLocations.length;
   const sourceLabel =
     result.sources && result.sources.length > 1 ? result.sources.join(' + ') : result.source;
 
   async function handleApply() {
     setApplying(true);
     try {
-      await onApply();
+      await onApply(opened ?? { id: result.id, applyUrl: result.applyUrl });
     } finally {
       setApplying(false);
     }
@@ -334,6 +343,11 @@ function ResultCard({
               />
             </svg>
             <span className={location.unverified ? 'italic' : undefined}>{location.text}</span>
+            {otherLocationCount > 0 && (
+              <span>
+                + {otherLocationCount} more {otherLocationCount === 1 ? 'location' : 'locations'}
+              </span>
+            )}
           </span>
           <ModalityBadge modality={result.modality} />
           {salary && (
@@ -371,6 +385,29 @@ function ResultCard({
             </span>
           )}
         </div>
+        {otherLocations.length > 0 && (
+          <details className="text-sm text-[var(--editorial-muted)]">
+            <summary className="cursor-pointer text-xs font-medium text-[var(--editorial-moss-deep)]">
+              Show other locations
+            </summary>
+            <ul className="mt-2 space-y-1">
+              {otherLocations.map((entry) => (
+                <li key={entry.id}>
+                  <a
+                    href={entry.applyUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => setOpened(entry)}
+                    className="underline underline-offset-2 hover:text-[var(--editorial-ink)]"
+                  >
+                    {displayLocation(entry.location).text}
+                  </a>
+                </li>
+              ))}
+              {unlistedLocations > 0 && <li>and {unlistedLocations} more</li>}
+            </ul>
+          </details>
+        )}
         {result.description && (
           <p className="line-clamp-2 text-sm leading-relaxed text-[var(--editorial-muted)]">
             {result.description}
@@ -393,7 +430,7 @@ function ResultCard({
             className="border-[var(--editorial-moss)]/40 bg-[var(--editorial-paper)] text-[var(--editorial-moss-deep)] hover:bg-[var(--editorial-sage)] hover:text-[var(--editorial-ink)]"
           >
             <a href={result.applyUrl} target="_blank" rel="noopener noreferrer">
-              Apply now →
+              {result.applyVia ? `Apply on ${result.applyVia} →` : 'Apply now →'}
             </a>
           </Button>
           <Button
@@ -402,6 +439,7 @@ function ResultCard({
             variant={isApplied ? 'secondary' : 'ghost'}
             disabled={isApplied || applying}
             onClick={handleApply}
+            title={opened ? `Records the ${opened.location} listing` : undefined}
             className={
               isApplied
                 ? 'border border-[var(--editorial-moss)]/35 bg-[var(--editorial-sage)] text-[var(--editorial-moss-deep)] hover:bg-[var(--editorial-sage)]'
@@ -1059,20 +1097,20 @@ export function SearchIsland() {
                   >
                     <ResultCard
                       result={result}
-                      isApplied={appliedJobIds.has(result.id)}
-                      isSaved={savedJobIds.has(result.id)}
-                      onApply={async () => {
+                      isApplied={isGroupMarked(result, appliedJobIds)}
+                      isSaved={isGroupMarked(result, savedJobIds)}
+                      onApply={async (target) => {
                         await apiFetch('/api/applications', {
                           method: 'POST',
                           body: JSON.stringify({
-                            jobId: result.id,
+                            jobId: target.id,
                             jobTitle: result.title,
                             company: result.company,
-                            applyUrl: result.applyUrl,
+                            applyUrl: target.applyUrl,
                           }),
                           schema: ApplicationResponse,
                         });
-                        setAppliedJobIds((prev) => new Set([...prev, result.id]));
+                        setAppliedJobIds((prev) => new Set([...prev, target.id]));
                       }}
                       onSave={async () => {
                         await apiFetch('/api/saved', {
@@ -1096,12 +1134,18 @@ export function SearchIsland() {
                         setSavedJobIds((prev) => new Set([...prev, result.id]));
                       }}
                       onUnsave={async () => {
-                        const savedId = savedIdByJobId.get(result.id);
-                        if (!savedId) return;
-                        await apiFetch(`/api/saved/${savedId}`, { method: 'DELETE' });
+                        // A grouped card counts as saved when any of its locations was
+                        // saved, so removing it removes every saved copy in the group.
+                        const jobIds = groupIds(result).filter((id) => savedIdByJobId.has(id));
+                        if (jobIds.length === 0) return;
+                        for (const jobId of jobIds) {
+                          await apiFetch(`/api/saved/${savedIdByJobId.get(jobId)}`, {
+                            method: 'DELETE',
+                          });
+                        }
                         setSavedJobIds((prev) => {
                           const next = new Set(prev);
-                          next.delete(result.id);
+                          for (const jobId of jobIds) next.delete(jobId);
                           return next;
                         });
                       }}
