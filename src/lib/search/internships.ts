@@ -78,6 +78,10 @@ export interface InternshipSearchResult {
   applyVia?: string;
   /** 'older' when the posting is dated and at least 60 days old (it may be closed). */
   ageFlag?: 'older';
+  /** Other locations of the same role folded into this card (at most 25 listed). */
+  otherLocations?: Array<{ id: string; location: string; applyUrl: string }>;
+  /** How many copies were folded into this card, including any not listed. */
+  otherLocationCount?: number;
 }
 
 type ScoredInternshipSearchResult = InternshipSearchResult & { matchScore: number };
@@ -104,6 +108,8 @@ export interface SearchOptions {
   sort?: 'relevance' | 'newest';
   limit?: number | null;
   includeNonUs?: boolean;
+  /** Fold the same company + title across locations into one card (search page only). */
+  groupLocations?: boolean;
 }
 
 interface AdzunaJob {
@@ -4187,16 +4193,55 @@ const AGGREGATOR_SOURCES = new Set<InternshipSource>([
   'SimplifyJobs',
 ]);
 
-/** company|title|location key used to recognise one posting re-listed by aggregators. */
-function postingIdentityKey(result: InternshipSearchResult): string {
+/** company|title key: one role at one employer, whatever the location. */
+function roleKey(result: InternshipSearchResult): string {
   const company = normalizeForMatch(result.company)
     .replace(/\b(inc|llc|ltd|corp|corporation|co|company|the)\b/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   // Title keeps season/year tokens so Summer 2027 and Fall 2027 stay distinct.
   const title = normalizeForMatch(result.title);
+  return `${company}|${title}`;
+}
+
+/** company|title|location key used to recognise one posting re-listed by aggregators. */
+function postingIdentityKey(result: InternshipSearchResult): string {
   const location = normalizeLocationText(splitLocationSegments(result.location)[0] ?? '');
-  return `${company}|${title}|${location}`;
+  return `${roleKey(result)}|${location}`;
+}
+
+const MAX_LISTED_OTHER_LOCATIONS = 25;
+
+/**
+ * Fold copies of one role (same employer and title) into a single card.  The
+ * input must already be sorted: the first copy becomes the card and keeps its
+ * position; the rest are listed on it with their own location and apply link.
+ */
+function groupByRole(results: ScoredInternshipSearchResult[]): ScoredInternshipSearchResult[] {
+  const cards: ScoredInternshipSearchResult[] = [];
+  const folded = new Map<string, { index: number; others: ScoredInternshipSearchResult[] }>();
+  for (const result of results) {
+    const key = roleKey(result);
+    const group = folded.get(key);
+    if (group) {
+      group.others.push(result);
+    } else {
+      folded.set(key, { index: cards.length, others: [] });
+      cards.push(result);
+    }
+  }
+  for (const { index, others } of folded.values()) {
+    if (others.length === 0) continue;
+    const card = cards[index] as ScoredInternshipSearchResult;
+    cards[index] = {
+      ...card,
+      otherLocations: others
+        .slice(0, MAX_LISTED_OTHER_LOCATIONS)
+        .map(({ id, location, applyUrl }) => ({ id, location, applyUrl })),
+      otherLocationCount: others.length,
+    };
+  }
+  return cards;
 }
 
 function preferRepresentative(
@@ -6404,8 +6449,8 @@ export async function searchInternshipsDetailed(
       }
 
       const sorted = sortResults(flagOlderListings(dedupe(scored)), effective.sort);
-      const results =
-        typeof effective.limit === 'number' ? sorted.slice(0, effective.limit) : sorted;
+      const cards = effective.groupLocations ? groupByRole(sorted) : sorted;
+      const results = typeof effective.limit === 'number' ? cards.slice(0, effective.limit) : cards;
       const summary = summarizeDiagnostics(
         diagnostics,
         results.length,
@@ -6429,6 +6474,8 @@ export const __testing = {
   dedupe: (results: InternshipSearchResult[]) =>
     dedupe(results.map((result) => ({ ...result, matchScore: result.matchScore ?? 50 }))),
   generalQueryVariants,
+  groupByRole: (results: InternshipSearchResult[]) =>
+    groupByRole(results.map((result) => ({ ...result, matchScore: result.matchScore ?? 50 }))),
   mapSocialWebResult,
   webResultEmployer,
   isActionablePosting,
@@ -6454,6 +6501,7 @@ export const __testing = {
       profileLocations: [],
       modalityPreference,
     });
-    return sortResults(flagOlderListings(dedupe(scored)), effective.sort);
+    const sorted = sortResults(flagOlderListings(dedupe(scored)), effective.sort);
+    return effective.groupLocations ? groupByRole(sorted) : sorted;
   },
 };

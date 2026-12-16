@@ -86,6 +86,7 @@ export async function GET(request: Request) {
       sort,
       profile,
       includeNonUs,
+      groupLocations: true,
     },
     { signal: request.signal },
   );

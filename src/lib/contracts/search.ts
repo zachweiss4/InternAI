@@ -38,6 +38,10 @@ export const InternshipResultSchema = z.object({
   terms: z.array(z.string()).optional(),
   applyVia: z.string().optional(),
   ageFlag: z.enum(['older']).optional(),
+  otherLocations: z
+    .array(z.object({ id: z.string(), location: z.string(), applyUrl: z.string().url() }))
+    .optional(),
+  otherLocationCount: z.number().optional(),
 });
 
 export const SearchOutcomeSchema = z.enum([

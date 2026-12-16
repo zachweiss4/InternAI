@@ -678,3 +678,79 @@ describe('ranking adjustments for link quality and age', () => {
     }
   });
 });
+
+describe('one card per role across locations', () => {
+  const amazon = (id: string, location: string, title = 'Software Engineering Intern') =>
+    listing({
+      id,
+      company: 'Amazon',
+      title,
+      location,
+      applyUrl: `https://amazon.jobs/en/jobs/${id}`,
+    });
+
+  it('folds the same company and title into one card that lists the other locations', () => {
+    const cards = m.__testing.groupByRole([
+      amazon('sea', 'Seattle, WA'),
+      amazon('aus', 'Austin, TX'),
+      amazon('fall', 'Seattle, WA', 'Software Engineering Intern, Fall 2027'),
+      amazon('nyc', 'New York, NY'),
+    ]);
+    expect(cards.map((card) => card.id)).toEqual(['sea', 'fall']);
+    expect(cards[0]?.otherLocationCount).toBe(2);
+    expect(cards[0]?.otherLocations).toEqual([
+      { id: 'aus', location: 'Austin, TX', applyUrl: 'https://amazon.jobs/en/jobs/aus' },
+      { id: 'nyc', location: 'New York, NY', applyUrl: 'https://amazon.jobs/en/jobs/nyc' },
+    ]);
+    expect(cards[1]?.otherLocations).toBeUndefined();
+    expect(cards[1]?.otherLocationCount).toBeUndefined();
+  });
+
+  it('lists at most 25 other locations and reports the full count', () => {
+    const copies = Array.from({ length: 30 }, (_, index) =>
+      amazon(`c${index}`, `City ${index}, TX`),
+    );
+    const [card] = m.__testing.groupByRole(copies);
+    expect(card?.otherLocations).toHaveLength(25);
+    expect(card?.otherLocationCount).toBe(29);
+  });
+
+  it('treats "Amazon" and "Amazon Inc." as the same employer but keeps different employers apart', () => {
+    const cards = m.__testing.groupByRole([
+      amazon('a', 'Seattle, WA'),
+      { ...amazon('b', 'Austin, TX'), company: 'Amazon Inc.' },
+      { ...amazon('c', 'Austin, TX'), company: 'Amazon Robotics' },
+    ]);
+    expect(cards.map((card) => card.id)).toEqual(['a', 'c']);
+  });
+
+  it('only lists locations that match the location filter', () => {
+    const raw = [
+      amazon('sea', 'Seattle, WA'),
+      amazon('aus', 'Austin, TX'),
+      amazon('nyc', 'New York, NY'),
+    ];
+    const cards = m.__testing.filterLikeSearch(raw, {
+      query: 'software engineering',
+      location: 'Seattle, WA',
+      groupLocations: true,
+    });
+    expect(cards.map((card) => card.id)).toEqual(['sea']);
+    expect(cards[0]?.otherLocations).toBeUndefined();
+  });
+
+  it('groups only when the caller asks for it', () => {
+    const raw = [
+      amazon('sea', 'Seattle, WA'),
+      amazon('aus', 'Austin, TX'),
+      amazon('nyc', 'New York, NY'),
+    ];
+    expect(m.__testing.filterLikeSearch(raw, { query: 'software engineering' })).toHaveLength(3);
+    const grouped = m.__testing.filterLikeSearch(raw, {
+      query: 'software engineering',
+      groupLocations: true,
+    });
+    expect(grouped).toHaveLength(1);
+    expect(grouped[0]?.otherLocationCount).toBe(2);
+  });
+});
