@@ -474,6 +474,27 @@ describe('widening a thin search (mocked providers)', () => {
     );
   });
 
+  it('checks each listing against the location and employer filters once, however many fields it widens to', async () => {
+    // Found live: a thin search re-ran the location check on ~6,000 job-board listings for
+    // every related field and every re-score, adding about 7 s to "business technology, Miami".
+    stubProviders({ nextPage: true });
+    await seedPool();
+    const { searchInternshipsDetailed, __testing } = await import('@/lib/search/internships');
+    __testing.resetScoringPasses();
+    const response = await searchInternshipsDetailed(
+      { query: 'accounting', location: 'Miami, FL', widen: true },
+      { deadlineMs: 9000 },
+    );
+    expect(response.results.map((result) => result.title)).toEqual([
+      'Accounting Intern',
+      'Finance Intern',
+    ]);
+    // Three listing copies were fetched: one by the main read and two by the read for
+    // the related field.  Two passes over them used to make four checks.
+    expect(__testing.scoringPasses()).toBeGreaterThan(1);
+    expect(__testing.eligibilityChecks()).toBeLessThanOrEqual(3);
+  });
+
   it('skips the second page for a provider that returned no next-page token', async () => {
     const calls = stubProviders({ nextPage: false });
     await seedPool();
@@ -640,5 +661,50 @@ describe('repeat-search cache (mocked providers)', () => {
     expect(reasons(forExcel, 'Data Analytics Intern, Python')).toBe('');
     // Same ranking, scores and fit reasons as a search that never touched the cache.
     expect(forExcel.results).toEqual(excelUncached.results);
+  });
+
+  it('keeps related-field results on a repeat of a search that the extra page filled', async () => {
+    // Found live (accounting, Remote): the extra page lifted the direct matches past the
+    // "thin" mark, so the cached repeat no longer widened and lost the related listings.
+    vi.stubEnv('JSEARCH_API_KEY', 'test-jsearch-key');
+    httpsMode.current = 'empty';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.hostname !== 'api.openwebninja.com') return Response.json({});
+        const secondPage = url.searchParams.get('cursor') === 'jsearch-page-2';
+        const jobs = secondPage
+          ? Array.from({ length: 30 }, (_, index) => ({
+              job_id: `acct-${index}`,
+              job_title: 'Accounting Intern',
+              employer_name: `Ledger Co ${index}`,
+              job_apply_link: `https://boards.greenhouse.io/ledgerco${index}/jobs/${index}`,
+              job_city: 'Miami',
+              job_state: 'FL',
+              job_country: 'US',
+              job_employment_type: 'INTERN',
+              job_posted_at_datetime_utc: new Date(Date.now() - 86_400_000).toISOString(),
+              job_description: 'Summer 2027 accounting internship.',
+            }))
+          : [];
+        return Response.json({
+          status: 'OK',
+          data: { cursor: secondPage ? null : 'jsearch-page-2', jobs },
+        });
+      }),
+    );
+    await seed(['Accounting Intern', 'Finance Intern']);
+    const search = await freshSearch();
+    const options = { query: 'accounting', widen: true, groupLocations: true };
+    const first = await search(options, { deadlineMs: 9000, useCache: true });
+    const second = await search(options, { deadlineMs: 9000, useCache: true });
+    expect(first.results.filter((result) => !result.relatedField).length).toBeGreaterThanOrEqual(
+      25,
+    );
+    expect(first.interpretation.widenedWith).toEqual(['finance']);
+    expect(second.diagnostics.cache?.status).toBe('hit');
+    expect(second.interpretation.widenedWith).toEqual(['finance']);
+    expect(second.results).toEqual(first.results);
   });
 });

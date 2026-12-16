@@ -71,6 +71,37 @@ describe('United States location filtering', () => {
     expect(matchesLocationFilter('See posting', 'Florida', 'on-site')).toBe(false);
   });
 
+  it('treats a state name and its code as the same place after a city', () => {
+    // Found live: "business technology" in "Miami, Florida" showed nothing while
+    // "Miami, FL" showed five listings.
+    const policy = (have: string, want: string) =>
+      matchesSearchLocationPolicy(have, { location: want, includeNonUs: false }, 'on-site');
+    expect(policy('Miami, FL', 'Miami, Florida')).toBe(true);
+    expect(policy('Miami, Florida, United States', 'Miami, FL')).toBe(true);
+    expect(policy('Miami, FL', 'Miami Florida')).toBe(true);
+    expect(policy('Miami, FL', 'Miami, FL, USA')).toBe(true);
+    expect(policy('Austin, TX', 'Austin, Texas')).toBe(true);
+    expect(policy('New York, NY', 'New York, New York')).toBe(true);
+    expect(policy('Jersey City, NJ', 'Jersey City, New Jersey')).toBe(true);
+    expect(policy('Washington, DC', 'Washington, District of Columbia')).toBe(true);
+    // Still the city asked for, not the whole state or a same-named city elsewhere.
+    expect(policy('Coral Gables, FL', 'Miami, Florida')).toBe(false);
+    expect(policy('Orlando, Florida', 'Miami, FL')).toBe(false);
+    expect(policy('Miami, OH', 'Miami, Florida')).toBe(false);
+    expect(policy('Austin, MN', 'Austin, Texas')).toBe(false);
+    expect(policy('Charleston, WV', 'West Virginia')).toBe(true);
+    expect(policy('Weston, VA', 'West Virginia')).toBe(false);
+  });
+
+  it('understands NYC, SF and LA as the cities they stand for', () => {
+    const policy = (have: string, want: string) =>
+      matchesSearchLocationPolicy(have, { location: want, includeNonUs: false }, 'on-site');
+    expect(policy('New York, NY', 'NYC')).toBe(true);
+    expect(policy('San Francisco, CA', 'SF')).toBe(true);
+    expect(policy('Los Angeles, CA', 'LA')).toBe(true);
+    expect(policy('Austin, TX', 'NYC')).toBe(false);
+  });
+
   it('defaults broad searches to U.S. safe results', () => {
     expect(matchesSearchLocationPolicy('Seattle, WA', {}, 'on-site')).toBe(true);
     expect(matchesSearchLocationPolicy('Remote, United States', {}, 'remote')).toBe(true);

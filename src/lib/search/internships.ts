@@ -1281,7 +1281,10 @@ function stateAliasesForFilter(filter: string): string[] {
   return [];
 }
 
-function locationAliasesForFilter(filter: string): string[] {
+/** Asked once per listing with the same filter, so the answer is kept. */
+const locationAliasesForFilter = memoizeString(locationAliasesForFilterUncached, 200);
+
+function locationAliasesForFilterUncached(filter: string): string[] {
   if (isUsLocationFilter(filter)) {
     return [
       ...US_COUNTRY_ALIASES,
@@ -1295,7 +1298,39 @@ function locationAliasesForFilter(filter: string): string[] {
     ];
   }
 
-  return [filter, ...stateAliasesForFilter(filter)];
+  const shorthand = US_CITY_SHORTHANDS[normalizeLocationText(filter)];
+  return [
+    filter,
+    ...stateAliasesForFilter(filter),
+    ...cityStateAliasesForFilter(filter),
+    ...(shorthand ? [shorthand] : []),
+  ];
+}
+
+/**
+ * "Miami, Florida", "Miami FL" and "Miami, FL, USA" name one place.  When a filter
+ * is a city followed by a state, the city with every spelling of that state matches.
+ * A filter that is itself a state ("West Virginia") is left to the state rules.
+ */
+function cityStateAliasesForFilter(filter: string): string[] {
+  if (stateAliasesForFilter(filter).length > 0) return [];
+  let tokens = orderedLocationTokens(filter);
+  for (const country of ['united states of america', 'united states', 'usa', 'us']) {
+    const size = country.split(' ').length;
+    if (tokens.length > size && tokens.slice(-size).join(' ') === country) {
+      tokens = tokens.slice(0, -size);
+      break;
+    }
+  }
+  // Longest state name first ("district of columbia", then "new jersey", then "fl").
+  for (const size of [3, 2, 1]) {
+    if (tokens.length <= size) continue;
+    const aliases = stateAliasesForFilter(tokens.slice(-size).join(' '));
+    if (aliases.length === 0) continue;
+    const city = tokens.slice(0, -size).join(' ');
+    return aliases.map((alias) => `${city} ${normalizeLocationText(alias)}`);
+  }
+  return [];
 }
 
 /** Two-letter codes that are both a U.S. state and an ISO country code. */
@@ -6408,12 +6443,36 @@ interface ScoringContext {
   profileSignals: ProfileSignal[];
   profileLocations: string[];
   modalityPreference?: InternshipSearchResult['modality'] | null;
+  /**
+   * One search's answers to passesListingFilters.  Every pass of a search (the main
+   * field, each related field, a re-score after more results) asks about the same
+   * place and employer, and the place check is the costly part of a pass.
+   */
+  eligibility?: WeakMap<InternshipSearchResult, boolean>;
 }
 
 /** Lowest shown score a listing needs to appear in results. */
 const MIN_MATCH_SCORE = 28;
 
 let scoringPasses = 0;
+let eligibilityChecks = 0;
+
+/** The filters that do not depend on the field searched: link, host, place and employer. */
+function passesListingFilters(result: InternshipSearchResult, options: SearchOptions): boolean {
+  eligibilityChecks += 1;
+  if (!isHttpUrl(result.applyUrl)) return false;
+  if (usesTemporarilyDisabledHost(result)) return false;
+  if (
+    !matchesSearchLocationPolicy(
+      result.location,
+      { location: options.location, includeNonUs: options.includeNonUs },
+      result.modality,
+    )
+  ) {
+    return false;
+  }
+  return matchesCompanyResult(result, options.company);
+}
 
 /** Each raw listing that passes the search's filters, paired with its scored copy. */
 function scoreCandidates(
@@ -6437,18 +6496,12 @@ function scoreCandidates(
   }> = [];
   for (const result of raw) {
     if (!result.title || !result.company || !result.applyUrl) continue;
-    if (!isHttpUrl(result.applyUrl)) continue;
-    if (usesTemporarilyDisabledHost(result)) continue;
-    if (
-      !matchesSearchLocationPolicy(
-        result.location,
-        { location: options.location, includeNonUs: options.includeNonUs },
-        result.modality,
-      )
-    ) {
-      continue;
+    let eligible = context.eligibility?.get(result);
+    if (eligible === undefined) {
+      eligible = passesListingFilters(result, options);
+      context.eligibility?.set(result, eligible);
     }
-    if (!matchesCompanyResult(result, options.company)) continue;
+    if (!eligible) continue;
     if (
       (focused || shouldRequireRoleRelevance(result)) &&
       !isRelevantToSearch(result, effectiveQuery, options.company)
@@ -6519,6 +6572,8 @@ interface CachedSearch {
   /** Provider listings that pass the search's non-personal filters (never scores or fit reasons). */
   raw: InternshipSearchResult[];
   diagnostics: SourceDiagnostic[];
+  /** The search that filled this entry was thin and showed related fields. */
+  widened: boolean;
 }
 
 const searchCache = createTtlCache<CachedSearch>({
@@ -6811,6 +6866,7 @@ export async function searchInternshipsDetailed(
         profileSignals,
         profileLocations,
         modalityPreference,
+        eligibility: new WeakMap(),
       };
       let { scored, passing } = scorePool(raw, scoring);
 
@@ -6843,14 +6899,18 @@ export async function searchInternshipsDetailed(
       const mayWiden =
         effective.widen &&
         shouldWidenSearch({ cardCount: 0, query: effectiveQuery, company: effective.company });
-      if (
+      // A repeat follows the search that filled the cache: its pool already holds the
+      // extra page, which can lift the direct matches past the "thin" mark.
+      const widening =
         mayWiden &&
-        shouldWidenSearch({
-          cardCount: assembleCards(scored, [], effective).length,
-          query: effectiveQuery,
-          company: effective.company,
-        })
-      ) {
+        (cached
+          ? cached.value.widened
+          : shouldWidenSearch({
+              cardCount: assembleCards(scored, [], effective).length,
+              query: effectiveQuery,
+              company: effective.company,
+            }));
+      if (widening) {
         // 1. Related fields among the listings already fetched, plus the SimplifyJobs
         //    list held in memory (it is filtered by field when read): no extra requests.
         const fields = relatedFieldsFor(effectiveQuery);
@@ -6968,6 +7028,7 @@ export async function searchInternshipsDetailed(
           searchCache.set(cacheKey, {
             raw: pool,
             diagnostics: diagnostics.map((entry) => ({ ...entry })),
+            widened: Boolean(widening),
           });
         }
       }
@@ -7000,8 +7061,11 @@ export const __testing = {
   clearSearchCache: () => searchCache.clear(),
   /** How many times the pool was scored since the last reset (performance guard). */
   scoringPasses: () => scoringPasses,
+  /** How many listings were run through the location and employer filters since the last reset. */
+  eligibilityChecks: () => eligibilityChecks,
   resetScoringPasses: () => {
     scoringPasses = 0;
+    eligibilityChecks = 0;
   },
   dedupe: (results: InternshipSearchResult[]) =>
     dedupe(results.map((result) => ({ ...result, matchScore: result.matchScore ?? 50 }))),
