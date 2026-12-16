@@ -7,6 +7,13 @@ Author: Claude (Opus 5.5), 2026-12-14. Base commit `27d5894` (identical to the s
 
 **Owner action:** Google Jobs (SerpAPI), JSearch, Bright Data, Social web and Web search keys are rejected by their providers (401/403) and Adzuna has no key, so those sources add nothing. Fixing them in Vercel's environment variables is the biggest remaining coverage gain.
 
+## Update 2026-12-16: cleanup deployed, search improvements on a branch
+- **Deployed:** the codebase cleanup (`574d1ef` on `main`, verified live 2026-12-15 ~23:40 UTC). Details in `CLAUDE-CHANGELOG.md`, "Cleanup".
+- **Not deployed:** seven search improvements on branch `claude/cleanup-and-search` (head `55b6faa`): employer links and names, link and age ranking, one card per role, card labels, widening thin searches, a 30-minute repeat-search cache, per-host failure detail. 155 unit tests, typecheck, lint, replay and build pass; an independent whole-branch review found no critical issues and its important findings are fixed. There are no live measurements yet, and the offline replay cannot measure most of these changes. See "Search improvements" in `CLAUDE-CHANGELOG.md` for the exact list, the open minor findings and what remains.
+- Search is still not exhaustive. Known gaps are listed in the changelog.
+
+For Codex, in addition to the list at the end: review `relatedFieldsFor` / `RELATED_FIELDS` and the new information-systems field for over-broad matches; `cacheablePool` / `searchCacheKey` for anything personal reaching the cache; `employerFromListingTitle` / `looksLikeEmployerName` for employers wrongly dropped (lower-case brand names); and the token-based second page for Google Jobs and JSearch against live responses.
+
 ## What improved (evidence)
 Offline replay of 497 real listings that production returned for 26 queries on 2026-12-14 (`pnpm eval:search`, report in `tests/eval/latest-report.md`). "Precision" = rubric-relevant / (relevant + irrelevant) among returned results; ambiguous items excluded.
 

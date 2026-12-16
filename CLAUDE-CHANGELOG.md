@@ -174,6 +174,47 @@ Notes:
 - POST to the deleted routes (`/api/ai/chat`, `/api/pdf/document`, `/api/upload/extract`) returns the site's HTML "not found" page with status 200, exactly as a POST to a made-up path does. The routes are gone; the 200 status on POST to unknown paths is existing site behavior, not changed here.
 - Not verified by Claude (needs a signed-in person): a signed-in search, and a PDF/DOCX resume upload on the profile page, including a scanned PDF (should show "No readable text found").
 
+## Search improvements, 2026-12-15/16 (on branch `claude/cleanup-and-search`, NOT deployed yet)
+Design: `docs/superpowers/specs/2026-12-15-search-improvements-design.md`. Plan: `docs/superpowers/plans/2026-12-15-search-improvements.md`. Base `574d1ef` (production). The owner asked for all seven items. Status below is exact: built and tested offline, reviewed, not yet on production, so there are no live before/after numbers yet.
+
+| Item | Commit | What changed |
+|---|---|---|
+| Failure detail | `b039c71` | Each source in `diagnostics.sources[]` can carry `failures`: up to 10 `{target, kind, status?, count}` entries, where `target` is a host name only (never a URL or query string). Shows which employer sites fail inside "Company career sites". |
+| Replay metrics | `7bd0930` | `presentationMetrics` in `tests/eval/rubric.ts`: aggregator links in the top 50, job-site names shown as the company, repeated company+title, share older than 60 days. The table is not in the report yet (needs the new snapshot, see below). |
+| Employer links and names | `589811c`, `55b6faa` | When copies of a posting are merged, the employer or ATS link wins over a job-board link. A card whose only link is a job board carries `applyVia` (the site). Web and social results take the employer from the link or the listing title ("Acme hiring …", "… at Acme \| LinkedIn"); a job site's own name is never shown as the employer, and a result with no readable employer is dropped. Announcements and questions ("We're hiring", "Who is hiring?", "Top 10 companies hiring") are not read as employers. |
+| Ranking | `5e14b71` | "Most relevant" orders by the shown percent plus an adjustment: -8 when the only link is a job board, -6 at 60+ days old, -14 at 120+ days. Undated listings are not penalised. Nothing is removed. Listings 60+ days old carry `ageFlag: 'older'`. |
+| One card per role | `2c914ca` | Search page only: the same employer + title in several locations is one card with `otherLocations` (up to 25, each with its own id and link) and `otherLocationCount`. The location filter is applied first, so only matching locations are listed. Alerts still get one row per location. |
+| Card labels | `6caba9d`, `55b6faa` | "Apply on <site>" for job-board links; ", may be closed" after the date of older listings; "<location> + N more locations" with a list. A card counts as saved or applied when any of its locations is. "Mark as Applied" records the listing whose link was opened last. |
+| Widen thin searches | `7769f96` | Search page only, when fewer than 25 cards, a named field and no company filter: (1) title matches for up to two related fields (table `RELATED_FIELDS`) from listings already fetched and the in-memory SimplifyJobs list, no extra requests; (2) if still thin with 5 s of budget left, the next Google Jobs page (`next_page_token`) and next JSearch page (`cursor`) for the first query, plus the related fields on JSearch. At most 1 extra SerpAPI and 3 extra JSearch requests. Related listings carry `relatedField`, show at most 55%, and always sort after direct matches. `interpretation.widenedWith` lists the fields; the page says "Few direct matches. Also showing: …". New field recognised: information systems (information systems/technology, MIS, IT analyst/support, systems analyst). |
+| Repeat-search cache | `917def2`, `55b6faa` | Search page only: listings of a complete search are kept in server memory for 30 minutes (20 searches at most, searches with more than 2,000 passing listings are not kept). Key: query, location, company, season, worldwide flag, widening. A repeat search makes no provider requests and is scored, ranked and grouped for the caller's own profile; scores and fit reasons are never stored. Not stored when a source failed (error, timeout, quota) or SimplifyJobs was skipped. Quota counting is unchanged. `diagnostics.cache` says `hit` (with `ageMs`) or `miss`. The cache is per server instance, so a repeat that lands on another instance is a miss. |
+| Page order | `7769f96` | The page used to re-sort by the shown percent, which would have undone the ranking adjustments. Results now carry `rankScore` and the page sorts with it. |
+
+Checks on `55b6faa` (run in the build container, 2026-12-16): typecheck ok; unit tests 155 passed (106 before this work); lint ok; `pnpm eval:search` 2 passed with `tests/eval/latest-report.*` unchanged; production build ok. The card labels were also looked at in a local production build with a stubbed search response.
+
+What the replay does and does not show: it still replays the 2026-12-14 snapshot (497 listings, no apply hosts or ages), with grouping off. An unchanged report means the relevance filter did not regress. It is not evidence for the link, age, grouping, widening or cache changes; those are covered by unit tests and need the live measurements below.
+
+Independent review (fresh reviewer, whole branch, 2026-12-16): no critical findings. Fixed in `55b6faa`: invented employer names on web and social results (and "Embed" for embedded Greenhouse forms); a second full scoring pass on every uncached search; a cache key that treated all non-Latin queries as the same search; "Mark as Applied" recording a location the person did not open. Not fixed, by decision (small, listed for the next pass):
+- The cache also keeps searches where a source was only partly successful, or where the widening requests were skipped for lack of time; a repeat within 30 minutes gets the same (possibly shorter) list.
+- Two postings of one role in the same city fold into "+ 1 more location"; folded copies lose their own "Apply on" and "may be closed" labels.
+- Saved or applied state is missed when the saved copy is beyond the 25 listed locations of a card.
+- wellfound.com, handshake.com, reddit.com and x.com count as job sites for naming but not for the "Apply on" label or the -8 adjustment.
+- The information systems field can match "it internship" across punctuation in a description of a generally titled listing.
+- In "newest" order, undated ties can differ slightly between server and page; switching the sort on the page does not refetch.
+- No test asserts that the alert cron never turns on grouping, widening or the cache (the code passes none of them).
+
+Still to do, all waiting on the owner's browser for live access:
+1. Capture the new snapshot from production before deploying (28 queries, 40 results each, with apply host and age), replace the fixture, add the presentation-metrics table and baseline to the report.
+2. Deploy, then measure: search times, card counts, job-board links, job-site company names, repeated roles, share of older listings, widening on the two thin searches (business technology in Miami, accounting Remote), a cache hit on a repeat search, and the `failures` lists.
+3. Fix or switch off career-site entries that fail on every search (plan Task 3), using those lists.
+4. Then the sign-in requirement for search (cleanup Task 12).
+
+Findings recorded while building (not fixed here):
+- Most direct matches show 100% because the score reaches its cap, so among strong matches the order comes from the link and age adjustments and then the date; a profile rarely reorders them.
+- In the 2026-12-15 capture of 28 searches, 14 were "partial": Social web timed out in 15 and Web search in 16 (6.5 s request limit), JSearch was partial in 4. Fresh, uncached searches took 6.6 to 12.0 s; the 4.6 to 5.6 s figure only holds when provider answers are cached. Two first-time searches took 60 s once and did not reproduce.
+- A job saved in the current page session cannot be unsaved until the page is reloaded (older behaviour).
+
+Rollback for this section once deployed: `git revert --no-commit 574d1ef..<deployed commit> && git commit` and push, or promote the `574d1ef` deployment in Vercel. No database change is involved.
+
 ## Rollback
 - `git revert a69207c 60f2f95 eb8d7db 13718e9 932a2e5 1e01965` and push (Vercel redeploys), or promote the previous deployment (27d5894) in Vercel. No data migration to undo; extra `posting:` rows in `JobAlertSentJob` are harmless (they only suppress re-sends) and age out after 180 days.
 
