@@ -89,7 +89,7 @@ export async function GET(request: Request) {
       groupLocations: true,
       widen: true,
     },
-    { signal: request.signal },
+    { signal: request.signal, useCache: true },
   );
 
   // Every source failed or timed out: this is not a "no internships" answer,

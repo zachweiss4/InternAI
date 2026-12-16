@@ -91,6 +91,7 @@ export const SearchDiagnosticsSchema = z.object({
   sources: z.array(SourceDiagnosticSchema),
   failedSources: z.array(z.string()),
   unconfiguredSources: z.array(z.string()),
+  cache: z.object({ status: z.enum(['hit', 'miss']), ageMs: z.number().optional() }).optional(),
 });
 
 export const QueryInterpretationSchema = z.object({

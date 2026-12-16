@@ -2,6 +2,7 @@ import 'server-only';
 import type { IncomingHttpHeaders } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { COMPANY_DIRECTORY, type CompanyDirectoryEntry } from '@/lib/search/company-directory';
+import { createTtlCache } from '@/lib/search/result-cache';
 import {
   normalizePostingDate,
   normalizeUnixPostingDate,
@@ -6328,10 +6329,15 @@ interface ScoringContext {
   modalityPreference?: InternshipSearchResult['modality'] | null;
 }
 
-function scoreAndFilterResults(
+/** Lowest shown score a listing needs to appear in results. */
+const MIN_MATCH_SCORE = 28;
+
+/** Each raw listing that passes the search's filters, paired with its scored copy. */
+function scoreCandidates(
   raw: InternshipSearchResult[],
   context: ScoringContext,
-): ScoredInternshipSearchResult[] {
+  minScore = MIN_MATCH_SCORE,
+): Array<{ original: InternshipSearchResult; candidate: ScoredInternshipSearchResult }> {
   const {
     options,
     query: effectiveQuery,
@@ -6341,7 +6347,10 @@ function scoreAndFilterResults(
     modalityPreference = null,
   } = context;
   const focused = isFocusedRoleSearch(effectiveQuery);
-  const scored: ScoredInternshipSearchResult[] = [];
+  const scored: Array<{
+    original: InternshipSearchResult;
+    candidate: ScoredInternshipSearchResult;
+  }> = [];
   for (const result of raw) {
     if (!result.title || !result.company || !result.applyUrl) continue;
     if (!isHttpUrl(result.applyUrl)) continue;
@@ -6380,15 +6389,84 @@ function scoreAndFilterResults(
       matchScore,
     };
     if (
-      matchScore >= 28 &&
+      matchScore >= minScore &&
       isInternshipFocused(candidate) &&
       isActionablePosting(candidate) &&
       !isStaleInternshipResult(candidate)
     ) {
-      scored.push(candidate);
+      scored.push({ original: result, candidate });
     }
   }
   return scored;
+}
+
+function scoreAndFilterResults(
+  raw: InternshipSearchResult[],
+  context: ScoringContext,
+): ScoredInternshipSearchResult[] {
+  return scoreCandidates(raw, context).map((entry) => entry.candidate);
+}
+
+/** Repeat searches reuse provider results for this long. */
+export const SEARCH_CACHE_TTL_MS = 30 * 60_000;
+export const SEARCH_CACHE_MAX_ENTRIES = 20;
+/** A broad search's pool is too large to hold in memory; it is fetched each time. */
+const SEARCH_CACHE_MAX_RESULTS = 2000;
+
+interface CachedSearch {
+  /** Provider listings that pass the search's non-personal filters (never scores or fit reasons). */
+  raw: InternshipSearchResult[];
+  diagnostics: SourceDiagnostic[];
+}
+
+const searchCache = createTtlCache<CachedSearch>({
+  ttlMs: SEARCH_CACHE_TTL_MS,
+  maxEntries: SEARCH_CACHE_MAX_ENTRIES,
+});
+
+/** Identifies the listings a search fetches.  Never the profile, sort order or limit. */
+export function searchCacheKey(options: SearchOptions): string {
+  const text = (value?: string | null) =>
+    normalizeText(value ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  return JSON.stringify([
+    text(options.query),
+    text(options.location),
+    text(options.company),
+    options.season ?? '',
+    Boolean(options.includeNonUs),
+    Boolean(options.widen),
+  ]);
+}
+
+/**
+ * The listings worth keeping for a repeat search: everything that passes the
+ * location, company, relevance and freshness filters for the search or its
+ * related fields, judged without any profile and without the score cutoff
+ * (a later caller's profile may score a listing higher).
+ */
+function cacheablePool(
+  raw: InternshipSearchResult[],
+  context: ScoringContext,
+  relatedFields: string[],
+): InternshipSearchResult[] {
+  const neutral: ScoringContext = {
+    ...context,
+    options: { ...context.options, profile: null },
+    profileSignals: [],
+    profileLocations: [],
+  };
+  const keep = new Set<InternshipSearchResult>();
+  for (const query of [context.query, ...relatedFields]) {
+    const entries = scoreCandidates(
+      raw,
+      { ...neutral, query, queryTerms: roleMatchTermsFor(query) },
+      Number.NEGATIVE_INFINITY,
+    );
+    for (const entry of entries) keep.add(entry.original);
+  }
+  return raw.filter((result) => keep.has(result));
 }
 
 /**
@@ -6448,6 +6526,8 @@ export interface SearchDiagnostics {
   sources: SourceDiagnostic[];
   failedSources: string[];
   unconfiguredSources: string[];
+  /** Present when the caller allowed the repeat-search cache. */
+  cache?: { status: 'hit' | 'miss'; ageMs?: number };
 }
 
 export interface InternshipSearchResponse {
@@ -6461,6 +6541,8 @@ export interface SearchRunOptions {
   signal?: AbortSignal | null;
   /** Overall budget for the primary provider phase. */
   deadlineMs?: number;
+  /** Reuse provider results from an identical search in the last 30 minutes (search page only). */
+  useCache?: boolean;
 }
 
 /** Applies the query interpretation (location, season, modality, spelling) to the request. */
@@ -6516,6 +6598,9 @@ export async function searchInternshipsDetailed(
   const profileSignals = profileSignalsFor(effective.profile);
   const profileLocations = profileLocationTerms(effective.profile);
 
+  const cacheKey = runOptions.useCache ? searchCacheKey(effective) : null;
+  const cached = cacheKey ? searchCache.get(cacheKey) : undefined;
+
   const run = createSearchRun({
     deadlineMs: runOptions.deadlineMs ?? SEARCH_DEADLINE_MS,
     signal: runOptions.signal,
@@ -6529,81 +6614,94 @@ export async function searchInternshipsDetailed(
         );
       // Next-page tokens from the first query of each keyed provider (used only when widening).
       const nextPage = new Map<'Google Jobs' | 'JSearch', string>();
-      const sourceRuns = await Promise.all([
-        runSource('Company career sites', () =>
-          searchCompanyDirectFeeds(primaryProviderQuery, effective.company),
-        ),
-        runSource('Company job boards', () => searchCompanyBoards(effective.company)),
-        runSource(
-          'Company site pages',
-          () => searchCompanySitePages(primaryProviderQuery, effective.company),
-          { bestEffort: true },
-        ),
-        runSource(
-          'Company sitemaps',
-          () => searchCompanySitemapPages(primaryProviderQuery, effective.company),
-          { bestEffort: true },
-        ),
-        runSource('SimplifyJobs', () =>
-          searchSimplifyListings(effectiveQuery, {
-            location: effective.location,
-            includeNonUs: effective.includeNonUs,
-            company: effective.company,
-            season: effective.season,
-          }),
-        ),
-        runSource('Google Jobs', () =>
-          flat(
-            providerQueries
-              .slice(0, 2)
-              .map((query, index) =>
-                searchGoogleJobs(
-                  query,
-                  providerLocation,
-                  effective.company,
-                  effective.season,
-                  index === 0 ? { onNextToken: (token) => nextPage.set('Google Jobs', token) } : {},
+      // A cache hit skips every provider call; scoring, ranking and grouping below
+      // still run for this caller (profile, sort order and limit are never cached).
+      const sourceRuns = cached
+        ? []
+        : await Promise.all([
+            runSource('Company career sites', () =>
+              searchCompanyDirectFeeds(primaryProviderQuery, effective.company),
+            ),
+            runSource('Company job boards', () => searchCompanyBoards(effective.company)),
+            runSource(
+              'Company site pages',
+              () => searchCompanySitePages(primaryProviderQuery, effective.company),
+              { bestEffort: true },
+            ),
+            runSource(
+              'Company sitemaps',
+              () => searchCompanySitemapPages(primaryProviderQuery, effective.company),
+              { bestEffort: true },
+            ),
+            runSource('SimplifyJobs', () =>
+              searchSimplifyListings(effectiveQuery, {
+                location: effective.location,
+                includeNonUs: effective.includeNonUs,
+                company: effective.company,
+                season: effective.season,
+              }),
+            ),
+            runSource('Google Jobs', () =>
+              flat(
+                providerQueries
+                  .slice(0, 2)
+                  .map((query, index) =>
+                    searchGoogleJobs(
+                      query,
+                      providerLocation,
+                      effective.company,
+                      effective.season,
+                      index === 0
+                        ? { onNextToken: (token) => nextPage.set('Google Jobs', token) }
+                        : {},
+                    ),
+                  ),
+              ),
+            ),
+            runSource('JSearch', () =>
+              flat(
+                jSearchQueries.map((query, index) =>
+                  searchJSearch(
+                    query,
+                    providerLocation,
+                    effective.company,
+                    effective.season,
+                    index === 0 ? { onNextToken: (token) => nextPage.set('JSearch', token) } : {},
+                  ),
                 ),
               ),
-          ),
-        ),
-        runSource('JSearch', () =>
-          flat(
-            jSearchQueries.map((query, index) =>
-              searchJSearch(
-                query,
+            ),
+            runSource('Adzuna', () =>
+              flat(
+                providerQueries
+                  .slice(0, 2)
+                  .map((query) =>
+                    searchAdzuna(query, providerLocation, effective.company, effective.season),
+                  ),
+              ),
+            ),
+            runSource('Social web', () =>
+              searchSocialWebResults(
+                effectiveQuery,
                 providerLocation,
                 effective.company,
                 effective.season,
-                index === 0 ? { onNextToken: (token) => nextPage.set('JSearch', token) } : {},
               ),
             ),
-          ),
-        ),
-        runSource('Adzuna', () =>
-          flat(
-            providerQueries
-              .slice(0, 2)
-              .map((query) =>
-                searchAdzuna(query, providerLocation, effective.company, effective.season),
+            runSource('Web search', () =>
+              searchWebResults(
+                effectiveQuery,
+                providerLocation,
+                effective.company,
+                effective.season,
               ),
-          ),
-        ),
-        runSource('Social web', () =>
-          searchSocialWebResults(
-            effectiveQuery,
-            providerLocation,
-            effective.company,
-            effective.season,
-          ),
-        ),
-        runSource('Web search', () =>
-          searchWebResults(effectiveQuery, providerLocation, effective.company, effective.season),
-        ),
-      ]);
+            ),
+          ]);
 
-      const diagnostics = sourceRuns.map((entry) => entry.diagnostic);
-      let raw = sourceRuns.flatMap((entry) => entry.results);
+      const diagnostics = cached
+        ? cached.value.diagnostics.map((entry) => ({ ...entry }))
+        : sourceRuns.map((entry) => entry.diagnostic);
+      let raw = cached ? cached.value.raw : sourceRuns.flatMap((entry) => entry.results);
       const scoring: ScoringContext = {
         options: effective,
         query: effectiveQuery,
@@ -6614,7 +6712,7 @@ export async function searchInternshipsDetailed(
       };
       let scored = scoreAndFilterResults(raw, scoring);
 
-      if (shouldUseTheirStackBoost(effectiveQuery, effective.company, scored.length)) {
+      if (!cached && shouldUseTheirStackBoost(effectiveQuery, effective.company, scored.length)) {
         if (remainingRunTime() > BOOST_MIN_REMAINING_MS) {
           const boost = await runSource('TheirStack', () =>
             searchTheirStack(effectiveQuery, providerLocation, effective.company),
@@ -6638,6 +6736,7 @@ export async function searchInternshipsDetailed(
 
       let related: ScoredInternshipSearchResult[] = [];
       let widenedWith: string[] = [];
+      let widenFields: string[] = [];
       if (
         effective.widen &&
         shouldWidenSearch({
@@ -6649,10 +6748,11 @@ export async function searchInternshipsDetailed(
         // 1. Related fields among the listings already fetched, plus the SimplifyJobs
         //    list held in memory (it is filtered by field when read): no extra requests.
         const fields = relatedFieldsFor(effectiveQuery);
+        widenFields = fields;
         const simplifyLoaded = diagnostics.some(
           (entry) => entry.source === 'SimplifyJobs' && ['ok', 'empty'].includes(entry.status),
         );
-        if (simplifyLoaded && fields.length > 0) {
+        if (!cached && simplifyLoaded && fields.length > 0) {
           const fromSimplify = await flat(
             fields.map((field) =>
               searchSimplifyListings(field, {
@@ -6668,6 +6768,7 @@ export async function searchInternshipsDetailed(
         related = relatedFieldMatches(raw, scoring, fields, scored);
         // 2. Still thin: one more page of the main query, and the related fields on JSearch.
         if (
+          !cached &&
           assembleCards(scored, related, effective).length < THIN_SEARCH_CARD_TARGET &&
           remainingRunTime() > WIDEN_MIN_REMAINING_MS
         ) {
@@ -6745,9 +6846,36 @@ export async function searchInternshipsDetailed(
         results.length,
         Boolean(runOptions.signal?.aborted),
       );
+      if (cacheKey && !cached) {
+        // Keep only a complete answer: a failed source may succeed next time, and a
+        // cold instance skips SimplifyJobs on its first search.
+        const skipped = diagnostics.some(
+          (entry) => entry.source === 'SimplifyJobs' && entry.status === 'skipped',
+        );
+        const pool =
+          summary.failedSources.length === 0 && !skipped && !runOptions.signal?.aborted
+            ? cacheablePool(raw, scoring, widenFields)
+            : null;
+        if (pool && pool.length <= SEARCH_CACHE_MAX_RESULTS) {
+          searchCache.set(cacheKey, {
+            raw: pool,
+            diagnostics: diagnostics.map((entry) => ({ ...entry })),
+          });
+        }
+      }
+      const cache = cacheKey
+        ? cached
+          ? { status: 'hit' as const, ageMs: cached.ageMs }
+          : { status: 'miss' as const }
+        : undefined;
       return {
         results,
-        diagnostics: { ...summary, durationMs: Date.now() - started, sources: diagnostics },
+        diagnostics: {
+          ...summary,
+          durationMs: Date.now() - started,
+          sources: diagnostics,
+          ...(cache ? { cache } : {}),
+        },
         interpretation:
           widenedWith.length > 0 ? { ...interpretation, widenedWith } : interpretation,
       };
@@ -6761,6 +6889,7 @@ export async function searchInternshipsDetailed(
 
 /** Exposed for regression tests. */
 export const __testing = {
+  clearSearchCache: () => searchCache.clear(),
   dedupe: (results: InternshipSearchResult[]) =>
     dedupe(results.map((result) => ({ ...result, matchScore: result.matchScore ?? 50 }))),
   generalQueryVariants,

@@ -5,8 +5,10 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 
 vi.mock('server-only', () => ({}));
 // Workday uses node:https directly; make it fail fast instead of touching the network.
+// Tests that need every source to answer switch it to an empty 200 response.
+const httpsMode = vi.hoisted(() => ({ current: 'fail' as 'fail' | 'empty' }));
 vi.mock('node:https', () => ({
-  request: () => {
+  request: (_url: unknown, _options: unknown, onResponse?: (res: unknown) => void) => {
     const handlers: Record<string, (error: Error) => void> = {};
     const req = {
       on: (event: string, handler: (error: Error) => void) => {
@@ -14,7 +16,26 @@ vi.mock('node:https', () => ({
         return req;
       },
       write: () => undefined,
-      end: () => setTimeout(() => handlers.error?.(new Error('network disabled in tests')), 0),
+      end: () =>
+        setTimeout(() => {
+          if (httpsMode.current === 'fail') {
+            handlers.error?.(new Error('network disabled in tests'));
+            return;
+          }
+          const listeners: Record<string, (chunk?: string) => void> = {};
+          const res = {
+            statusCode: 200,
+            headers: {},
+            setEncoding: () => undefined,
+            on: (event: string, handler: (chunk?: string) => void) => {
+              listeners[event] = handler;
+              return res;
+            },
+          };
+          onResponse?.(res);
+          listeners.data?.('{}');
+          listeners.end?.();
+        }, 0),
       destroy: () => undefined,
     };
     return req;
@@ -73,6 +94,7 @@ afterAll(async () => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+  httpsMode.current = 'fail';
 });
 
 describe('source runtime', () => {
@@ -491,5 +513,114 @@ describe('widening a thin search (mocked providers)', () => {
     expect(calls.every((call) => call.includes('page1'))).toBe(true);
     // Related fields already in the fetched pool cost nothing and are still shown.
     expect(response.interpretation.widenedWith).toEqual(['finance']);
+  });
+});
+
+describe('repeat-search cache (mocked providers)', () => {
+  /** Every provider answers an empty page; returns the list of requested URLs. */
+  function stubQuietProviders(options: { failHost?: string } = {}): string[] {
+    httpsMode.current = 'empty';
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        calls.push(url.hostname);
+        if (options.failHost && url.hostname === options.failHost) {
+          return new Response('upstream down', { status: 500 });
+        }
+        return Response.json({});
+      }),
+    );
+    return calls;
+  }
+
+  async function seed(titles: string[]) {
+    const { __setSimplifyCacheForTests } = await import('@/lib/search/simplify-listings');
+    __setSimplifyCacheForTests(
+      titles.map((title, index) => ({
+        id: `c${index}`,
+        title,
+        company: `Cache Co ${index}`,
+        url: `https://boards.greenhouse.io/cacheco${index}/jobs/${index}`,
+        locations: ['Miami, FL'],
+        terms: ['Summer 2027'],
+        datePosted: Math.floor(Date.now() / 1000) - 86400,
+      })),
+    );
+  }
+
+  async function freshSearch() {
+    const { searchInternshipsDetailed, __testing } = await import('@/lib/search/internships');
+    __testing.clearSearchCache();
+    return searchInternshipsDetailed;
+  }
+
+  it('asks the providers once for two identical searches', async () => {
+    const calls = stubQuietProviders();
+    await seed(['Data Analytics Intern']);
+    const search = await freshSearch();
+    const first = await search({ query: 'data analytics' }, { deadlineMs: 4000, useCache: true });
+    const requestsAfterFirst = calls.length;
+    const second = await search({ query: 'Data  Analytics' }, { deadlineMs: 4000, useCache: true });
+    expect(first.diagnostics.cache).toEqual({ status: 'miss' });
+    expect(requestsAfterFirst).toBeGreaterThan(0);
+    expect(calls.length).toBe(requestsAfterFirst);
+    expect(second.diagnostics.cache?.status).toBe('hit');
+    expect(second.diagnostics.cache?.ageMs).toBeGreaterThanOrEqual(0);
+    expect(second.results.map((result) => result.title)).toEqual(['Data Analytics Intern']);
+    expect(second.diagnostics.sources.map((source) => source.source)).toEqual(
+      first.diagnostics.sources.map((source) => source.source),
+    );
+  });
+
+  it('fetches again when the cache is not asked for', async () => {
+    const calls = stubQuietProviders();
+    await seed(['Data Analytics Intern']);
+    const search = await freshSearch();
+    const first = await search({ query: 'data analytics' }, { deadlineMs: 4000 });
+    const requestsAfterFirst = calls.length;
+    await search({ query: 'data analytics' }, { deadlineMs: 4000 });
+    expect(first.diagnostics.cache).toBeUndefined();
+    expect(calls.length).toBe(requestsAfterFirst * 2);
+  });
+
+  it('does not keep a search in which a source failed', async () => {
+    vi.stubEnv('JSEARCH_API_KEY', 'test-jsearch-key');
+    const calls = stubQuietProviders({ failHost: 'api.openwebninja.com' });
+    await seed(['Data Analytics Intern']);
+    const search = await freshSearch();
+    const first = await search({ query: 'data analytics' }, { deadlineMs: 4000, useCache: true });
+    expect(first.diagnostics.failedSources).toContain('JSearch');
+    const requestsAfterFirst = calls.length;
+    const second = await search({ query: 'data analytics' }, { deadlineMs: 4000, useCache: true });
+    expect(second.diagnostics.cache).toEqual({ status: 'miss' });
+    expect(calls.length).toBeGreaterThan(requestsAfterFirst);
+  });
+
+  it('answers a cached search for the profile that asked, not the one that filled it', async () => {
+    stubQuietProviders();
+    await seed(['Data Analytics Intern, Python', 'Data Analytics Intern, Excel Reporting']);
+    const search = await freshSearch();
+    const forPython = await search(
+      { query: 'data analytics', profile: { skills: 'python' } },
+      { deadlineMs: 4000, useCache: true },
+    );
+    const forExcel = await search(
+      { query: 'data analytics', profile: { skills: 'excel' } },
+      { deadlineMs: 4000, useCache: true },
+    );
+    const excelUncached = await search(
+      { query: 'data analytics', profile: { skills: 'excel' } },
+      { deadlineMs: 4000 },
+    );
+    expect(forExcel.diagnostics.cache?.status).toBe('hit');
+    const reasons = (response: typeof forExcel, title: string) =>
+      response.results.find((result) => result.title === title)?.fitReasons?.join(' ') ?? '';
+    expect(reasons(forPython, 'Data Analytics Intern, Python')).toMatch(/python/i);
+    expect(reasons(forExcel, 'Data Analytics Intern, Excel Reporting')).toMatch(/excel/i);
+    expect(reasons(forExcel, 'Data Analytics Intern, Python')).toBe('');
+    // Same ranking, scores and fit reasons as a search that never touched the cache.
+    expect(forExcel.results).toEqual(excelUncached.results);
   });
 });
