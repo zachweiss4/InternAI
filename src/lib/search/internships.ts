@@ -1546,6 +1546,15 @@ const US_CITY_SHORTHANDS: Record<string, string> = {
   dc: 'washington dc',
 };
 
+const US_CITY_SHORTHAND_STATES: Record<string, string> = {
+  nyc: 'ny',
+  'new york city': 'ny',
+  sf: 'ca',
+  'south sf': 'ca',
+  'sf bay area': 'ca',
+  la: 'ca',
+};
+
 export type LocationClass = 'us' | 'foreign' | 'unknown';
 
 function splitLocationSegments(location: string): string[] {
@@ -1558,7 +1567,10 @@ function splitLocationSegments(location: string): string[] {
 function expandLocationShorthand(segment: string): string {
   const normalized = normalizeLocationText(segment);
   const city = US_CITY_SHORTHANDS[normalized];
-  return city ? `${segment} ${city}` : segment;
+  if (!city) return segment;
+  // With the state, "NYC" also satisfies a "New York, NY" search.
+  const state = US_CITY_SHORTHAND_STATES[normalized];
+  return state ? `${segment} ${city} ${state}` : `${segment} ${city}`;
 }
 
 function segmentCodes(segment: string): string[] {

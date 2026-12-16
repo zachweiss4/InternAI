@@ -102,6 +102,19 @@ describe('United States location filtering', () => {
     expect(policy('Austin, TX', 'NYC')).toBe(false);
   });
 
+  it('finds listings that abbreviate the city when the search spells out city and state', () => {
+    // Found live: "New York, New York" returned 30 listings and "NYC" 85, because
+    // listings written "NYC" did not match a city-and-state filter.
+    const policy = (have: string, want: string) =>
+      matchesSearchLocationPolicy(have, { location: want, includeNonUs: false }, 'on-site');
+    expect(policy('NYC', 'New York, NY')).toBe(true);
+    expect(policy('Seattle, WA; SF; LA; NYC', 'New York, New York')).toBe(true);
+    expect(policy('SF', 'San Francisco, CA')).toBe(true);
+    expect(policy('LA', 'Los Angeles, California')).toBe(true);
+    expect(policy('SF', 'New York, NY')).toBe(false);
+    expect(policy('Baton Rouge, LA', 'Los Angeles, CA')).toBe(false);
+  });
+
   it('defaults broad searches to U.S. safe results', () => {
     expect(matchesSearchLocationPolicy('Seattle, WA', {}, 'on-site')).toBe(true);
     expect(matchesSearchLocationPolicy('Remote, United States', {}, 'remote')).toBe(true);
