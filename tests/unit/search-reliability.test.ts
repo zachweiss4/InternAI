@@ -237,6 +237,17 @@ describe('source runtime', () => {
         false,
       ),
     ).toMatchObject({ outcome: 'results', unconfiguredSources: ['Keyed'] });
+    // A used-up plan refuses every request until it renews, so it is the same kind of problem.
+    expect(
+      summarizeDiagnostics(
+        [
+          { ...base, source: 'A', status: 'ok', results: 3 },
+          { ...base, source: 'Metered', status: 'quota', failedRequests: 1 },
+        ],
+        3,
+        false,
+      ),
+    ).toMatchObject({ outcome: 'results', failedSources: [], unconfiguredSources: ['Metered'] });
     expect(
       summarizeDiagnostics(
         [{ ...base, source: 'A', status: 'timeout', failedRequests: 1 }],
@@ -545,7 +556,7 @@ describe('widening a thin search (mocked providers)', () => {
 
 describe('repeat-search cache (mocked providers)', () => {
   /** Every provider answers an empty page; returns the list of requested URLs. */
-  function stubQuietProviders(options: { failHost?: string } = {}): string[] {
+  function stubQuietProviders(options: { failHost?: string; failStatus?: number } = {}): string[] {
     httpsMode.current = 'empty';
     const calls: string[] = [];
     vi.stubGlobal(
@@ -554,7 +565,7 @@ describe('repeat-search cache (mocked providers)', () => {
         const url = new URL(input instanceof Request ? input.url : String(input));
         calls.push(url.hostname);
         if (options.failHost && url.hostname === options.failHost) {
-          return new Response('upstream down', { status: 500 });
+          return new Response('upstream down', { status: options.failStatus ?? 500 });
         }
         return Response.json({});
       }),
@@ -658,6 +669,33 @@ describe('repeat-search cache (mocked providers)', () => {
     const second = await search({ query: 'data analytics' }, { deadlineMs: 4000, useCache: true });
     expect(second.diagnostics.cache).toEqual({ status: 'miss' });
     expect(calls.length).toBeGreaterThan(requestsAfterFirst);
+  });
+
+  it('still reuses an answer, without a warning, when a provider plan is used up', async () => {
+    // Found live: JSearch's monthly quota ran out on Dec 22 with 24 days left. Every search
+    // then showed a warning, and none was reused, so repeats kept spending the other plans.
+    vi.stubEnv('JSEARCH_API_KEY', 'test-jsearch-key');
+    const calls = stubQuietProviders({ failHost: 'api.openwebninja.com', failStatus: 429 });
+    await seed(['Data Analytics Intern']);
+    const search = await freshSearch();
+    const first = await search({ query: 'data analytics' }, { deadlineMs: 4000, useCache: true });
+    expect(first.diagnostics.sources.find((entry) => entry.source === 'JSearch')?.status).toBe(
+      'quota',
+    );
+    expect(first.diagnostics.failedSources).toEqual([]);
+    const requests = calls.length;
+    const second = await search({ query: 'data analytics' }, { deadlineMs: 4000, useCache: true });
+    expect(second.diagnostics.cache?.status).toBe('hit');
+    expect(calls.length).toBe(requests);
+  });
+
+  it('spends one JSearch request on a search that has enough results', async () => {
+    vi.stubEnv('JSEARCH_API_KEY', 'test-jsearch-key');
+    const calls = stubQuietProviders();
+    await seed(['Data Analytics Intern']);
+    const search = await freshSearch();
+    await search({ query: 'data analytics' }, { deadlineMs: 4000 });
+    expect(calls.filter((host) => host === 'api.openwebninja.com')).toHaveLength(1);
   });
 
   it('answers a cached search for the profile that asked, not the one that filled it', async () => {

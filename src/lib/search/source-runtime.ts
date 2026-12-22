@@ -460,12 +460,13 @@ export function summarizeDiagnostics(
   resultCount: number,
   aborted: boolean,
 ): { outcome: SearchOutcome; failedSources: string[]; unconfiguredSources: string[] } {
-  // Transient failures make a search "partial".  A rejected key ('auth') is a
-  // configuration problem that repeats on every search, so, like a missing key,
-  // it is reported in unconfiguredSources (and in each source's status) rather
-  // than putting a "some sources failed" banner on every search.
-  const failedStatuses: SourceStatus[] = ['error', 'timeout', 'quota'];
-  const configurationStatuses: SourceStatus[] = ['not_configured', 'auth'];
+  // Transient failures make a search "partial".  A rejected key ('auth') or a
+  // used-up plan ('quota': every request refused) repeats on every search until
+  // someone acts or the plan renews, so, like a missing key, it is reported in
+  // unconfiguredSources (and in each source's status) rather than putting a
+  // "some sources failed" banner on every search and stopping answers being reused.
+  const failedStatuses: SourceStatus[] = ['error', 'timeout'];
+  const configurationStatuses: SourceStatus[] = ['not_configured', 'auth', 'quota'];
   const primary = sources.filter(
     (source) =>
       !source.bestEffort &&

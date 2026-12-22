@@ -366,7 +366,6 @@ const COMPANY_SITE_SELECTED_LIMIT = 18;
 const COMPANY_SITE_ROLE_DISCOVERY_LIMIT = 14;
 const COMPANY_SITE_ROLE_DISCOVERY_SEED_LIMIT = 4;
 const MAX_GENERAL_QUERY_VARIANTS = 8;
-const FOCUSED_PROVIDER_QUERY_LIMIT = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const STALE_POSTING_MAX_AGE_DAYS = 180;
 
@@ -3065,11 +3064,6 @@ function rolePriorityQueryVariants(query: string, season?: SearchOptions['season
   // data science" keeps both fields instead of only product queries.
   const intent = roleIntentForQuery(query);
   return intent ? seasonallyPrioritizedVariants(intent.providerQueries, season) : [];
-}
-
-function providerQueryLimit(query: string, company?: string | null): number {
-  if (!isFocusedRoleSearch(query)) return 1;
-  return company?.trim() ? 2 : FOCUSED_PROVIDER_QUERY_LIMIT;
 }
 
 function internshipFocusedQueryVariants(query: string): string[] {
@@ -6922,10 +6916,6 @@ export async function searchInternshipsDetailed(
   const primaryProviderQuery =
     providerQueries[0] ?? queryWithSeason(effectiveQuery, effective.season);
   const providerLocation = effectiveProviderLocation(effective);
-  const jSearchQueries = providerQueries.slice(
-    0,
-    providerQueryLimit(effectiveQuery, effective.company),
-  );
   const queryTerms = roleMatchTermsFor(effectiveQuery);
   const profileSignals = profileSignalsFor(effective.profile);
   const profileLocations = profileLocationTerms(effective.profile);
@@ -6998,16 +6988,14 @@ export async function searchInternshipsDetailed(
               ),
             ),
             runSource('JSearch', () =>
-              flat(
-                jSearchQueries.map((query, index) =>
-                  searchJSearch(
-                    query,
-                    providerLocation,
-                    effective.company,
-                    effective.season,
-                    index === 0 ? { onNextToken: (token) => nextPage.set('JSearch', token) } : {},
-                  ),
-                ),
+              // One request per search: the plan allows only so many a month.  A thin
+              // search asks for more below.
+              searchJSearch(
+                primaryProviderQuery,
+                providerLocation,
+                effective.company,
+                effective.season,
+                { onNextToken: (token) => nextPage.set('JSearch', token) },
               ),
             ),
             runSource('Adzuna', () =>
@@ -7137,7 +7125,7 @@ export async function searchInternshipsDetailed(
                   ? [
                       () =>
                         searchJSearch(
-                          jSearchQueries[0] ?? primaryProviderQuery,
+                          primaryProviderQuery,
                           providerLocation,
                           effective.company,
                           effective.season,
