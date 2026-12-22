@@ -16,4 +16,7 @@ import { defineConfig } from 'prisma/config';
 
 export default defineConfig({
   schema: path.join('prisma', 'schema'),
+  // Without this, Prisma looks in prisma/schema/migrations, finds nothing and
+  // reports success: no migration was ever applied by a deploy before this line.
+  migrations: { path: path.join('prisma', 'migrations') },
 });

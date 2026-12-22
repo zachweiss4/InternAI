@@ -43,6 +43,12 @@
     {
       "includes": ["src/app/**/route.ts", "src/app/layout.tsx", "src/lib/**"],
       "linter": { "rules": { "style": { "noRestrictedImports": "off" } } }
+    },
+    {
+      "includes": ["scripts/**"],
+      "linter": {
+        "rules": { "style": { "noRestrictedImports": "off" }, "suspicious": { "noConsole": "off" } }
+      }
     }
   ],
   "formatter": {
