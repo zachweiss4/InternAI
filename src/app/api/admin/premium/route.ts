@@ -1,9 +1,7 @@
 import 'server-only';
-import { headers } from 'next/headers';
 import { z } from 'zod';
-import { auth } from '@/lib/auth';
 import { prisma } from '@/lib/db';
-import { env } from '@/lib/env';
+import { requireAdminApi } from '@/lib/require-admin-api';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,24 +10,6 @@ const PremiumGrantRequest = z.object({
   plan: z.enum(['basic', 'premium']).default('premium'),
   months: z.number().int().min(1).max(120).default(12),
 });
-
-async function requireAdminApi(): Promise<Response | null> {
-  const session = await auth.api.getSession({ headers: await headers() });
-  if (!session?.user) {
-    return Response.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-  const ownerEmail = env.OWNER_EMAIL?.toLowerCase();
-  const isOwner = ownerEmail && session.user.email.toLowerCase() === ownerEmail;
-  if (session.user.role !== 'admin' && !isOwner) {
-    return Response.json({ error: 'Forbidden' }, { status: 403 });
-  }
-  if (isOwner && session.user.role !== 'admin') {
-    await prisma.user
-      .update({ where: { id: session.user.id }, data: { role: 'admin' } })
-      .catch(() => {});
-  }
-  return null;
-}
 
 function subscriptionPayload(subscription: {
   plan: string;
@@ -44,8 +24,8 @@ function subscriptionPayload(subscription: {
 }
 
 export async function GET(req: Request) {
-  const unauthorized = await requireAdminApi();
-  if (unauthorized) return unauthorized;
+  const admin = await requireAdminApi();
+  if ('response' in admin) return admin.response;
 
   const { searchParams } = new URL(req.url);
   const email = searchParams.get('email')?.trim().toLowerCase();
@@ -75,8 +55,8 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const unauthorized = await requireAdminApi();
-  if (unauthorized) return unauthorized;
+  const admin = await requireAdminApi();
+  if ('response' in admin) return admin.response;
 
   const json = await req.json().catch(() => null);
   const parsed = PremiumGrantRequest.safeParse(json);
@@ -123,8 +103,8 @@ export async function POST(req: Request) {
 }
 
 export async function DELETE(req: Request) {
-  const unauthorized = await requireAdminApi();
-  if (unauthorized) return unauthorized;
+  const admin = await requireAdminApi();
+  if ('response' in admin) return admin.response;
 
   const { searchParams } = new URL(req.url);
   const email = searchParams.get('email')?.trim().toLowerCase();

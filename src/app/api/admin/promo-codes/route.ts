@@ -1,9 +1,8 @@
 import 'server-only';
-import { headers } from 'next/headers';
+import { randomInt } from 'node:crypto';
 import { z } from 'zod';
-import { auth } from '@/lib/auth';
 import { prisma } from '@/lib/db';
-import { env } from '@/lib/env';
+import { requireAdminApi } from '@/lib/require-admin-api';
 
 export const dynamic = 'force-dynamic';
 
@@ -26,30 +25,9 @@ function makeCode(): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let code = 'INTERN-';
   for (let i = 0; i < 8; i++) {
-    code += alphabet[Math.floor(Math.random() * alphabet.length)];
+    code += alphabet[randomInt(alphabet.length)];
   }
   return code;
-}
-
-async function requireAdminApi(): Promise<
-  | { user: NonNullable<Awaited<ReturnType<typeof auth.api.getSession>>>['user'] }
-  | { response: Response }
-> {
-  const session = await auth.api.getSession({ headers: await headers() });
-  if (!session?.user) {
-    return { response: Response.json({ error: 'Unauthorized' }, { status: 401 }) };
-  }
-  const ownerEmail = env.OWNER_EMAIL?.toLowerCase();
-  const isOwner = ownerEmail && session.user.email.toLowerCase() === ownerEmail;
-  if (session.user.role !== 'admin' && !isOwner) {
-    return { response: Response.json({ error: 'Forbidden' }, { status: 403 }) };
-  }
-  if (isOwner && session.user.role !== 'admin') {
-    await prisma.user
-      .update({ where: { id: session.user.id }, data: { role: 'admin' } })
-      .catch(() => {});
-  }
-  return { user: session.user };
 }
 
 function promoPayload(promo: {

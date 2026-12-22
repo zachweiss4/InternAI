@@ -1,5 +1,6 @@
 import 'server-only';
 import { NextResponse } from 'next/server';
+import { currentSubscription, settlePendingCheckout } from '@/lib/billing/subscription';
 import { prisma } from '@/lib/db';
 import { getSessionUser } from '@/lib/require-auth';
 import { isWorldwideLocationFilter, searchInternshipsDetailed } from '@/lib/search/internships';
@@ -34,12 +35,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ paywallReason: 'unauthenticated' }, { status: 402 });
   }
 
-  const subscription = await prisma.userSubscription.findUnique({
-    where: { userId: user.id },
-  });
-  const isPaid =
-    subscription?.status === 'active' &&
-    (subscription?.plan === 'basic' || subscription?.plan === 'premium');
+  let { hasAccess: isPaid } = await currentSubscription(user.id);
 
   if (!isPaid) {
     const today = utcDateString();
@@ -47,6 +43,10 @@ export async function GET(request: Request) {
       where: { userId_date: { userId: user.id, date: today } },
     });
     if ((quota?.count ?? 0) >= FREE_DAILY_LIMIT) {
+      // They may have just paid and closed the tab before the success page loaded.
+      isPaid = await settlePendingCheckout(user.id);
+    }
+    if (!isPaid && (quota?.count ?? 0) >= FREE_DAILY_LIMIT) {
       return NextResponse.json({ paywallReason: 'quota_exceeded' }, { status: 402 });
     }
   }

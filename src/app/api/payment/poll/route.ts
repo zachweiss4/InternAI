@@ -1,58 +1,30 @@
 import 'server-only';
-import { prisma } from '@/lib/db';
-import { requireAuth } from '@/lib/require-auth';
-import { verifyCheckoutSession } from '@/lib/stripe-billing/client';
+import { fulfilCheckout } from '@/lib/billing/subscription';
+import { requireAuth, type SessionUser } from '@/lib/require-auth';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request) {
-  let user: Awaited<ReturnType<typeof requireAuth>>;
+  let user: SessionUser;
   try {
     user = await requireAuth(req);
   } catch (res) {
     return res as Response;
   }
 
-  const { searchParams } = new URL(req.url);
-  const sessionId = searchParams.get('session_id');
+  const sessionId = new URL(req.url).searchParams.get('session_id');
   if (!sessionId) {
     return Response.json({ error: 'Missing session_id' }, { status: 400 });
   }
 
-  // Idempotent: already fulfilled for this session
-  const existing = await prisma.userSubscription.findUnique({
-    where: { checkoutSessionId: sessionId },
-  });
-  if (existing) {
-    return Response.json({ status: 'fulfilled', plan: existing.plan });
+  try {
+    const outcome = await fulfilCheckout(user.id, sessionId);
+    if (outcome.status === 'rejected') {
+      return Response.json({ error: 'This checkout cannot be used.' }, { status: 409 });
+    }
+    return Response.json(outcome);
+  } catch (error) {
+    console.error(`Could not confirm a checkout for user ${user.id}`, error);
+    return Response.json({ error: 'Could not confirm the payment yet.' }, { status: 502 });
   }
-
-  const result = await verifyCheckoutSession({ sessionId });
-  if (!result.verified) {
-    return Response.json({ status: 'pending' });
-  }
-
-  const plan = result.payment?.plan ?? 'basic';
-
-  // Derive currentPeriodEnd: 30 days from now as approximation
-  const currentPeriodEnd = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-
-  await prisma.userSubscription.upsert({
-    where: { userId: user.id },
-    create: {
-      userId: user.id,
-      plan,
-      status: 'active',
-      checkoutSessionId: sessionId,
-      currentPeriodEnd,
-    },
-    update: {
-      plan,
-      status: 'active',
-      checkoutSessionId: sessionId,
-      currentPeriodEnd,
-    },
-  });
-
-  return Response.json({ status: 'fulfilled', plan });
 }

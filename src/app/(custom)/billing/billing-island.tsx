@@ -55,9 +55,16 @@ export function BillingIsland() {
     }
     setCancelling(true);
     try {
-      await apiFetch('/api/billing/cancel', { method: 'PATCH' });
-      toast.success('Subscription cancelled. Access continues until the period ends.');
-      setSubscription((prev) => (prev ? { ...prev, status: 'cancelled' } : prev));
+      const updated = await apiFetch('/api/billing/cancel', {
+        method: 'PATCH',
+        schema: SubscriptionStatusSchema,
+      });
+      toast.success(
+        updated.currentPeriodEnd
+          ? `Subscription cancelled. You keep access until ${formatDate(updated.currentPeriodEnd)}.`
+          : 'Subscription cancelled.',
+      );
+      setSubscription(updated);
     } catch {
       toast.error('Failed to cancel. Please try again or contact support.');
     } finally {
@@ -93,7 +100,8 @@ export function BillingIsland() {
               <p className="text-2xl font-semibold">{PLAN_LABELS[plan] ?? plan}</p>
               {subscription?.currentPeriodEnd && isActive && (
                 <p className="text-sm text-muted-foreground">
-                  Next billing date: {formatDate(subscription.currentPeriodEnd)}
+                  {subscription.renews ? 'Next billing date' : 'Access until'}:{' '}
+                  {formatDate(subscription.currentPeriodEnd)}
                 </p>
               )}
               {status === 'cancelled' && subscription?.currentPeriodEnd && (

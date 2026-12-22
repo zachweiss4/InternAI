@@ -1,22 +1,24 @@
 import 'server-only';
-import { prisma } from '@/lib/db';
-import { requireAuth } from '@/lib/require-auth';
+import { cancelSubscription, subscriptionPayload } from '@/lib/billing/subscription';
+import { requireAuth, type SessionUser } from '@/lib/require-auth';
 
 export const dynamic = 'force-dynamic';
 
 export async function PATCH(req: Request) {
-  let user: Awaited<ReturnType<typeof requireAuth>>;
+  let user: SessionUser;
   try {
     user = await requireAuth(req);
   } catch (res) {
     return res as Response;
   }
 
-  await prisma.userSubscription.upsert({
-    where: { userId: user.id },
-    create: { userId: user.id, plan: 'free', status: 'cancelled' },
-    update: { status: 'cancelled' },
-  });
-
-  return Response.json({ success: true });
+  try {
+    return Response.json(subscriptionPayload(await cancelSubscription(user)));
+  } catch (error) {
+    console.error(`Could not cancel the subscription of user ${user.id}`, error);
+    return Response.json(
+      { error: 'We could not confirm the cancellation with Stripe. Please try again.' },
+      { status: 502 },
+    );
+  }
 }

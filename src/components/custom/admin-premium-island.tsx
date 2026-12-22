@@ -3,6 +3,7 @@
 import { Gift, Link2, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
+import { AdminBillingCheck } from '@/components/custom/admin-billing-check';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -447,6 +448,8 @@ export function AdminPremiumIsland() {
             )}
           </CardContent>
         </Card>
+
+        <AdminBillingCheck />
       </div>
     </main>
   );

@@ -7,7 +7,13 @@ model UserSubscription {
   plan              String    @default("free")   // "free" | "basic" | "premium"
   status            String    @default("none")   // "active" | "cancelled" | "past_due" | "none"
   checkoutSessionId String?   @unique
+  /// Paid (or granted) through this moment. Stripe's own date for paid plans.
   currentPeriodEnd  DateTime?
+  stripeCustomerId         String?
+  stripeSubscriptionId     String?
+  /// A checkout that was opened and not confirmed yet, so access is not lost
+  /// when the buyer closes the tab before the success page loads.
+  pendingCheckoutSessionId String?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 

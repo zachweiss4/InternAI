@@ -91,7 +91,8 @@ export function PricingIsland() {
   }
 
   function PlanCTA({ plan, label }: { plan: 'basic' | 'premium'; label: string }) {
-    if (currentPlan === plan) {
+    // A cancelled plan can be bought again before it runs out.
+    if (currentPlan === plan && subscription?.status !== 'cancelled') {
       return (
         <Button className="w-full" variant="secondary" disabled>
           Current plan

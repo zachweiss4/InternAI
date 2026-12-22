@@ -1,24 +1,21 @@
 import 'server-only';
-import { prisma } from '@/lib/db';
-import { requireAuth } from '@/lib/require-auth';
+import {
+  currentSubscription,
+  settlePendingCheckout,
+  subscriptionPayload,
+} from '@/lib/billing/subscription';
+import { requireAuth, type SessionUser } from '@/lib/require-auth';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request) {
-  let user: Awaited<ReturnType<typeof requireAuth>>;
+  let user: SessionUser;
   try {
     user = await requireAuth(req);
   } catch (res) {
     return res as Response;
   }
 
-  const subscription = await prisma.userSubscription.findUnique({
-    where: { userId: user.id },
-  });
-
-  return Response.json({
-    plan: subscription?.plan ?? 'free',
-    status: subscription?.status ?? 'none',
-    currentPeriodEnd: subscription?.currentPeriodEnd?.toISOString() ?? null,
-  });
+  await settlePendingCheckout(user.id);
+  return Response.json(subscriptionPayload(await currentSubscription(user.id)));
 }
