@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 // Workday uses node:https directly; make it fail fast instead of touching the network.
@@ -89,6 +89,12 @@ beforeAll(async () => {
 afterAll(async () => {
   server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));
+});
+
+beforeEach(async () => {
+  // The second shared list answers with nothing unless a test says otherwise.
+  const { __setCoawpCacheForTests } = await import('@/lib/search/coawp-listings');
+  __setCoawpCacheForTests([]);
 });
 
 afterEach(() => {
@@ -593,6 +599,23 @@ describe('repeat-search cache (mocked providers)', () => {
     expect(second.diagnostics.sources.map((source) => source.source)).toEqual(
       first.diagnostics.sources.map((source) => source.source),
     );
+  });
+
+  it('still reuses an answer, without a warning, when only the coawp list is down', async () => {
+    const calls = stubQuietProviders();
+    const { __setCoawpCacheForTests } = await import('@/lib/search/coawp-listings');
+    __setCoawpCacheForTests(null);
+    await seed(['Data Analytics Intern']);
+    const search = await freshSearch();
+    const first = await search({ query: 'data analytics' }, { deadlineMs: 4000, useCache: true });
+    expect(first.diagnostics.sources.find((entry) => entry.source === 'coawp')?.status).toBe(
+      'error',
+    );
+    expect(first.diagnostics.failedSources).toEqual([]);
+    const requests = calls.length;
+    const second = await search({ query: 'data analytics' }, { deadlineMs: 4000, useCache: true });
+    expect(second.diagnostics.cache?.status).toBe('hit');
+    expect(calls.length).toBe(requests);
   });
 
   it('fetches again when the cache is not asked for', async () => {

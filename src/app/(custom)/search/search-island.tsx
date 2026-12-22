@@ -21,7 +21,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { apiFetch } from '@/lib/api-client';
 import { ApplicationResponse, ApplicationsListResponse } from '@/lib/contracts/applications';
-import { SavedInternshipListResponse } from '@/lib/contracts/saved';
+import { SavedInternshipListResponse, SavedInternshipResponse } from '@/lib/contracts/saved';
 import {
   type InternshipResult,
   type QueryInterpretation,
@@ -29,7 +29,14 @@ import {
   SearchResponseSchema,
   SearchUnavailableResponseSchema,
 } from '@/lib/contracts/search';
-import { appliedTarget, groupIds, isGroupMarked, sortForDisplay } from '@/lib/search/result-groups';
+import {
+  appliedKeys,
+  appliedTarget,
+  groupIds,
+  isGroupApplied,
+  isGroupMarked,
+  sortForDisplay,
+} from '@/lib/search/result-groups';
 import { formatPostingAge } from '@/lib/search/result-normalization';
 import { formatSalary } from '@/lib/search/salary';
 
@@ -42,6 +49,13 @@ type SearchFailure =
   | { kind: 'error' };
 
 const UNVERIFIED_LOCATIONS = new Set(['', 'see posting', 'unknown', 'not specified', 'n/a']);
+
+/** These lists are free to use with credit. */
+function isFromSharedList(result: InternshipResult): boolean {
+  return [result.source, ...(result.sources ?? [])].some(
+    (source) => source === 'coawp' || source === 'SimplifyJobs',
+  );
+}
 
 function displayLocation(location: string): { text: string; unverified: boolean } {
   const unverified = UNVERIFIED_LOCATIONS.has(location.trim().toLowerCase());
@@ -288,6 +302,8 @@ function ResultCard({
     setApplying(true);
     try {
       await onApply(appliedTarget(result, openedId));
+    } catch {
+      toast.error('Could not mark this as applied. Please try again.');
     } finally {
       setApplying(false);
     }
@@ -297,6 +313,8 @@ function ResultCard({
     setSaving(true);
     try {
       await onSave();
+    } catch {
+      toast.error('Could not save this internship. Please try again.');
     } finally {
       setSaving(false);
     }
@@ -306,6 +324,8 @@ function ResultCard({
     setSaving(true);
     try {
       await onUnsave();
+    } catch {
+      toast.error('Could not remove this internship. Please try again.');
     } finally {
       setSaving(false);
     }
@@ -570,7 +590,8 @@ export function SearchIsland() {
     },
     [],
   );
-  const [appliedJobIds, setAppliedJobIds] = useState<Set<string>>(new Set());
+  // Ids and posting links (see appliedKeys) of the jobs marked as applied.
+  const [applied, setApplied] = useState<Set<string>>(new Set());
   const [savedJobIds, setSavedJobIds] = useState<Set<string>>(new Set());
   const [savedIdByJobId, setSavedIdByJobId] = useState<Map<string, string>>(new Map());
   const sortedResults = useMemo(() => {
@@ -594,7 +615,7 @@ export function SearchIsland() {
           setSavedIdByJobId(new Map(savedData.saved.map((s) => [s.jobId, s.id])));
         }
         if (appliedData?.applications) {
-          setAppliedJobIds(new Set(appliedData.applications.map((a) => a.jobId)));
+          setApplied(new Set(appliedData.applications.flatMap(appliedKeys)));
         }
       } catch {
         // Not logged in - silently skip
@@ -1110,7 +1131,7 @@ export function SearchIsland() {
                   >
                     <ResultCard
                       result={result}
-                      isApplied={isGroupMarked(result, appliedJobIds)}
+                      isApplied={isGroupApplied(result, applied)}
                       isSaved={isGroupMarked(result, savedJobIds)}
                       onApply={async (target) => {
                         await apiFetch('/api/applications', {
@@ -1123,10 +1144,16 @@ export function SearchIsland() {
                           }),
                           schema: ApplicationResponse,
                         });
-                        setAppliedJobIds((prev) => new Set([...prev, target.id]));
+                        setApplied(
+                          (prev) =>
+                            new Set([
+                              ...prev,
+                              ...appliedKeys({ jobId: target.id, applyUrl: target.applyUrl }),
+                            ]),
+                        );
                       }}
                       onSave={async () => {
-                        await apiFetch('/api/saved', {
+                        const saved = await apiFetch('/api/saved', {
                           method: 'POST',
                           body: JSON.stringify({
                             jobId: result.id,
@@ -1143,8 +1170,11 @@ export function SearchIsland() {
                               matchScore: result.matchScore,
                             },
                           }),
+                          schema: SavedInternshipResponse,
                         });
                         setSavedJobIds((prev) => new Set([...prev, result.id]));
+                        // Without its id, removing it again would do nothing until a reload.
+                        setSavedIdByJobId((prev) => new Map(prev).set(result.id, saved.id));
                       }}
                       onUnsave={async () => {
                         // A grouped card counts as saved when any of its locations was
@@ -1166,6 +1196,29 @@ export function SearchIsland() {
                   </motion.div>
                 ))}
               </div>
+              {sortedResults?.some(isFromSharedList) && (
+                <p className="text-xs text-[var(--editorial-muted)]">
+                  Includes listings from{' '}
+                  <a
+                    href="https://coawp.com"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline underline-offset-2"
+                  >
+                    coawp.com
+                  </a>{' '}
+                  (CC BY 4.0) and{' '}
+                  <a
+                    href="https://github.com/SimplifyJobs"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline underline-offset-2"
+                  >
+                    SimplifyJobs
+                  </a>
+                  .
+                </p>
+              )}
             </>
           )}
         </div>

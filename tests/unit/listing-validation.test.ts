@@ -1,9 +1,9 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { InternshipSearchResult } from '@/lib/search/internships';
+import { canonicalPostingUrl } from '@/lib/search/posting-url';
 
 vi.mock('server-only', () => ({}));
 
-let canonicalPostingUrl: typeof import('@/lib/search/internships').canonicalPostingUrl;
 let hasExplicitInternshipListingSignal: typeof import('@/lib/search/internships').hasExplicitInternshipListingSignal;
 let extractGoogleDetailResult: typeof import('@/lib/search/internships').extractGoogleDetailResult;
 let isActionablePosting: typeof import('@/lib/search/internships').isActionablePosting;
@@ -20,7 +20,6 @@ let workdayJobMatchesSearch: typeof import('@/lib/search/internships').workdayJo
 
 beforeAll(async () => {
   ({
-    canonicalPostingUrl,
     extractGoogleDetailResult,
     hasExplicitInternshipListingSignal,
     inferEmployerFromUrl,

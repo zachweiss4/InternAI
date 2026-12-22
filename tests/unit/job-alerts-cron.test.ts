@@ -45,6 +45,10 @@ vi.mock('@/lib/search/simplify-listings', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/search/simplify-listings')>()),
   loadSimplifyListings: loadSimplify,
 }));
+vi.mock('@/lib/search/coawp-listings', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/search/coawp-listings')>()),
+  loadCoawpListings: async () => ({ state: 'failed' }),
+}));
 vi.mock('@/lib/search/internships', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/search/internships')>();
   return { ...actual, searchInternshipsDetailed: searchMock };

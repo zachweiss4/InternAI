@@ -137,8 +137,9 @@ export function ApplicationsIsland() {
     apiFetch('/api/applications', { schema: ApplicationsListResponse })
       .then((data) => setApplications(data.applications))
       .catch((err) => {
-        const status = (err as { status?: number }).status;
-        if (status === 401) {
+        // apiFetch puts the response body in `cause`; requireAuth answers "Unauthorized".
+        const body = (err instanceof Error ? err.cause : null) as { error?: string } | null;
+        if (body?.error === 'Unauthorized') {
           setAuthError(true);
         } else {
           setError(true);

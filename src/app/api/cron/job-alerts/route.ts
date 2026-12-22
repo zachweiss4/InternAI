@@ -10,11 +10,9 @@ import { prisma } from '@/lib/db';
 import { sendEmail } from '@/lib/email/send';
 import { jobAlertEmail } from '@/lib/email/templates';
 import { env } from '@/lib/env';
-import {
-  canonicalPostingUrl,
-  type InternshipSearchResult,
-  searchInternshipsDetailed,
-} from '@/lib/search/internships';
+import { loadCoawpListings } from '@/lib/search/coawp-listings';
+import { type InternshipSearchResult, searchInternshipsDetailed } from '@/lib/search/internships';
+import { canonicalPostingUrl } from '@/lib/search/posting-url';
 import { loadSimplifyListings } from '@/lib/search/simplify-listings';
 
 export const dynamic = 'force-dynamic';
@@ -33,7 +31,7 @@ const JOBS_PER_EMAIL = 10;
 const CADENCE_SLACK_MS = 6 * 60 * 60 * 1000;
 /** Sources can list a job some days after its posting date. */
 const LISTING_LAG_MS = 14 * DAY_MS;
-/** A cold instance has no copy of the shared list yet; wait for it once instead of per search. */
+/** A cold instance has no copy of the shared lists yet; wait for them once instead of per search. */
 const LIST_PRELOAD_MS = 15_000;
 /** Per-search provider budget inside the cron (shorter than interactive search). */
 const ALERT_SEARCH_DEADLINE_MS = 15_000;
@@ -237,7 +235,10 @@ export async function GET(req: Request) {
 
       if (!listsLoaded) {
         listsLoaded = true;
-        await loadSimplifyListings(LIST_PRELOAD_MS);
+        await Promise.all([
+          loadSimplifyListings(LIST_PRELOAD_MS),
+          loadCoawpListings(LIST_PRELOAD_MS),
+        ]);
       }
       const {
         jobs,

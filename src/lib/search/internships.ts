@@ -1,7 +1,10 @@
 import 'server-only';
 import type { IncomingHttpHeaders } from 'node:http';
 import { request as httpsRequest } from 'node:https';
+import { loadCoawpListings } from '@/lib/search/coawp-listings';
 import { COMPANY_DIRECTORY, type CompanyDirectoryEntry } from '@/lib/search/company-directory';
+import type { CuratedListing, CuratedLoad } from '@/lib/search/curated-list';
+import { canonicalPostingUrl, postingIdentifierQuery } from '@/lib/search/posting-url';
 import { createTtlCache } from '@/lib/search/result-cache';
 import {
   normalizePostingDate,
@@ -9,7 +12,7 @@ import {
   postingDateTimestamp,
 } from '@/lib/search/result-normalization';
 import { normalizeProviderPeriod, parseSalaryText, type SalaryPeriod } from '@/lib/search/salary';
-import { loadSimplifyListings, type SimplifyListing } from '@/lib/search/simplify-listings';
+import { loadSimplifyListings } from '@/lib/search/simplify-listings';
 import {
   createSearchRun,
   failureKindForError,
@@ -50,7 +53,8 @@ export type InternshipSource =
   | 'TheirStack'
   | 'Social Web'
   | 'Web Search'
-  | 'SimplifyJobs';
+  | 'SimplifyJobs'
+  | 'coawp';
 
 export interface InternshipSearchResult {
   id: string;
@@ -847,6 +851,7 @@ const SOURCE_QUALITY: Record<InternshipSource, number> = {
   'Social Web': 1,
   'Web Search': -4,
   SimplifyJobs: 16,
+  coawp: 15,
 };
 
 const THEIRSTACK_RESULT_LIMIT = 10;
@@ -869,20 +874,6 @@ const ROLE_DISCOVERY_COMPANY_NAMES = [
   'Robinhood',
   'Ramp',
 ];
-const POSTING_ID_QUERY_PARAMS = new Set([
-  'gh_jid',
-  'jid',
-  'job',
-  'jobid',
-  'job_id',
-  'position',
-  'posting',
-  'req',
-  'reqid',
-  'requisition',
-  'requisitionid',
-]);
-
 const PROFILE_STOP_TERMS = new Set([
   'ability',
   'academic',
@@ -2735,56 +2726,57 @@ export function generalQueryVariants(query: string, season?: SearchOptions['seas
   ]).slice(0, MAX_GENERAL_QUERY_VARIANTS);
 }
 
-function seasonTerms(season?: SearchOptions['season']): string[] {
-  if (season === 'summer') {
-    return [
-      'summer',
-      'summer internship',
-      'summer intern',
-      'may',
-      'june',
-      'jun',
-      'july',
-      'jul',
-      'august',
-      'aug',
-    ];
-  }
-  if (season === 'fall') {
-    return [
-      'fall',
-      'fall internship',
-      'fall intern',
-      'autumn',
-      'september',
-      'sept',
-      'sep',
-      'october',
-      'oct',
-      'november',
-      'nov',
-      'december',
-      'dec',
-    ];
-  }
-  return [];
+type Season = NonNullable<SearchOptions['season']>;
+
+/** What a month range may contain between its two months: "June 7 to August 13, 2027". */
+const RANGE_GAP =
+  '(?:[\\s.-]+(?:\\d{1,4}(?:st|nd|rd|th)?|to|through|thru|until|early|mid|late|of))*[\\s.-]+';
+const SUMMER_RANGE = new RegExp(
+  `\\b(?:may|june|jun)${RANGE_GAP}(?:july|jul|august|aug|september|sept|sep)\\b`,
+);
+const FALL_RANGE = new RegExp(
+  `\\b(?:august|aug|september|sept|sep)${RANGE_GAP}(?:october|oct|november|nov|december|dec)\\b`,
+);
+/** "Fall" is also a verb, so in running text it needs a word that makes it the season. */
+const FALL_IN_TEXT =
+  /\b(?:fall|autumn)\s+(?:20\d{2}|intern\w*|co-?ops?|semester|term|quarter|program|session)\b|\bautumn\b/;
+
+/**
+ * The seasons a listing says it is for.  Terms stated by the source or the
+ * title win; the description is only read when neither names a season.
+ */
+function statedSeasons(
+  result: Pick<InternshipSearchResult, 'title' | 'description' | 'applyUrl' | 'terms'>,
+): Season[] {
+  const seasonsIn = (text: string): Season[] => [
+    ...(/\bsummer\b/.test(text) ? (['summer'] as const) : []),
+    ...(/\b(?:fall|autumn)\b/.test(text) ? (['fall'] as const) : []),
+  ];
+  const terms = normalizeForMatch((result.terms ?? []).join(' '));
+  if (/\b(?:summer|fall|autumn|spring|winter)\b/.test(terms)) return seasonsIn(terms);
+  const named = seasonsIn(normalizeForMatch(`${result.title} ${postingPath(result.applyUrl)}`));
+  if (named.length > 0) return named;
+  const description = normalizeText(result.description ?? '');
+  if (!description) return [];
+  return [
+    ...(/\bsummer\b/.test(description) || SUMMER_RANGE.test(description)
+      ? (['summer'] as const)
+      : []),
+    ...(FALL_IN_TEXT.test(description) || FALL_RANGE.test(description) ? (['fall'] as const) : []),
+  ];
 }
 
 function hasSeasonSignal(
   result: Omit<InternshipSearchResult, 'matchScore'>,
   season?: SearchOptions['season'],
 ): boolean {
-  if (!season) return false;
-  const haystack = normalizeText(`${result.title} ${result.description ?? ''} ${result.applyUrl}`);
-  return seasonTerms(season).some((term) => haystack.includes(normalizeText(term)));
+  return season ? statedSeasons(result).includes(season) : false;
 }
 
 function seasonSignalForResult(
   result: Omit<InternshipSearchResult, 'matchScore' | 'seasonMatch'>,
-): 'summer' | 'fall' | undefined {
-  if (hasSeasonSignal(result, 'summer')) return 'summer';
-  if (hasSeasonSignal(result, 'fall')) return 'fall';
-  return undefined;
+): Season | undefined {
+  return statedSeasons(result)[0];
 }
 
 function isPastSeasonCycle(season: string, year: number, now = Date.now()): boolean {
@@ -2797,29 +2789,83 @@ function isPastSeasonCycle(season: string, year: number, now = Date.now()): bool
   if (season === 'winter') return month >= 4;
   if (season === 'spring') return month >= 6;
   if (season === 'summer') return month >= 7;
-  if (season === 'fall') return month >= 12;
+  if (season === 'fall' || season === 'autumn') return month >= 12;
   return false;
+}
+
+/** The path of a link; its query string is tracking or an ID, not a description of the job. */
+function postingPath(applyUrl: string): string {
+  try {
+    return new URL(applyUrl).pathname;
+  } catch {
+    return applyUrl;
+  }
+}
+
+/** Every "Summer 2027" or "2027 Summer" in a text, in either order. */
+function statedCycles(text: string): Array<{ season: string; year: number }> {
+  const folded = text.toLowerCase().replace(/[^a-z0-9]+/g, ' ');
+  if (!/20\d{2}/.test(folded)) return [];
+  const cycles: Array<{ season: string; year: number }> = [];
+  for (const match of folded.matchAll(
+    /\b(summer|fall|autumn|spring|winter) (20\d{2})\b|\b(20\d{2}) (summer|fall|autumn|spring|winter)\b(?! 20\d{2})/g,
+  )) {
+    cycles.push({
+      season: (match[1] ?? match[4]) as string,
+      year: Number(match[2] ?? match[3]),
+    });
+  }
+  return cycles;
+}
+
+const REQUISITION_PREFIX = /^(?:jr|r|req|requisition|id|job|jobid|ref|no|num|pos|position)$/;
+
+/**
+ * Years that describe the job, not ones that belong to a requisition ID
+ * ("JR-2026-10442") or a date path ("/2026/11/").  Employers keep last year's
+ * number on a job that is still open.
+ */
+function statedYears(title: string, applyUrl: string): number[] {
+  const years: number[] = [];
+  const segments = postingPath(applyUrl).split('/');
+  const parts = [title, ...segments];
+  parts.forEach((part, partIndex) => {
+    if (!/20\d{2}/.test(part)) return;
+    if (partIndex > 0 && /^20\d{2}$/.test(part) && /^\d{1,2}$/.test(parts[partIndex + 1] ?? '')) {
+      return;
+    }
+    const words = part
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean);
+    words.forEach((word, index) => {
+      if (!/^20\d{2}$/.test(word)) return;
+      const isNumber = (other: string | undefined) =>
+        other !== undefined && /\d/.test(other) && !/^20\d{2}$/.test(other);
+      if (isNumber(words[index - 1]) || isNumber(words[index + 1])) return;
+      if (REQUISITION_PREFIX.test(words[index - 1] ?? '')) return;
+      years.push(Number(word));
+    });
+  });
+  return years;
 }
 
 export function isStaleInternshipResult(
   result: Omit<InternshipSearchResult, 'matchScore'>,
   now = Date.now(),
 ): boolean {
-  const text = normalizeText(`${result.title} ${result.applyUrl}`);
-  const currentYear = new Date(now).getUTCFullYear();
+  const isPast = (cycle: { season: string; year: number }) =>
+    isPastSeasonCycle(cycle.season, cycle.year, now);
 
-  for (const match of text.matchAll(
-    /\b(?:(summer|fall|spring|winter)\s+(20\d{2})|(20\d{2})\s+(summer|fall|spring|winter))\b/g,
-  )) {
-    const season = match[1] ?? match[4];
-    const year = Number(match[2] ?? match[3]);
-    if (season && Number.isFinite(year) && isPastSeasonCycle(season, year, now)) return true;
-  }
+  // A stated season decides first: roles for next summer are often posted
+  // more than six months ahead and stay open.
+  const named = statedCycles(`${result.title} ${postingPath(result.applyUrl)}`);
+  if (named.length > 0) return named.every(isPast);
+  const terms = statedCycles((result.terms ?? []).join(', '));
+  if (terms.length > 0) return terms.every(isPast);
 
-  for (const match of text.matchAll(/\b(20\d{2})\b/g)) {
-    const year = Number(match[1]);
-    if (Number.isFinite(year) && year < currentYear) return true;
-  }
+  const years = statedYears(result.title, result.applyUrl);
+  if (years.length > 0 && Math.max(...years) < new Date(now).getUTCFullYear()) return true;
 
   const postedAt = postingDateTimestamp(result.postedAt);
   return postedAt > 0 && now - postedAt > STALE_POSTING_MAX_AGE_DAYS * DAY_MS;
@@ -4291,34 +4337,6 @@ function stableId(
     .replace(/[^a-z0-9]+/g, '-')}`;
 }
 
-function postingIdentifierQuery(url: URL): string | null {
-  for (const [key, value] of url.searchParams.entries()) {
-    const normalizedKey = key.toLowerCase();
-    const normalizedValue = value.trim().toLowerCase();
-    if (POSTING_ID_QUERY_PARAMS.has(normalizedKey) && normalizedValue) {
-      return `${normalizedKey}=${encodeURIComponent(normalizedValue)}`;
-    }
-  }
-  return null;
-}
-
-export function canonicalPostingUrl(rawUrl: string): string | null {
-  try {
-    const url = new URL(rawUrl);
-    const isWorkday = /(?:^|\.)myworkdayjobs\.com$/i.test(url.hostname);
-    const normalizedPath = isWorkday
-      ? url.pathname.replace(/^\/[a-z]{2}-[a-z]{2}\//i, '/')
-      : url.pathname;
-    const pathname = normalizedPath.replace(/\/+$/, '') || '/';
-    const postingIdentifier = postingIdentifierQuery(url);
-    return `${url.hostname.replace(/^www\./, '').toLowerCase()}${pathname.toLowerCase()}${
-      postingIdentifier ? `?${postingIdentifier}` : ''
-    }`;
-  } catch {
-    return null;
-  }
-}
-
 function resultCompleteness(result: ScoredInternshipSearchResult): number {
   const normalizedLocation = normalizeLocationText(result.location);
   const hasSpecificLocation =
@@ -4343,6 +4361,7 @@ const AGGREGATOR_SOURCES = new Set<InternshipSource>([
   'Web Search',
   'Social Web',
   'SimplifyJobs',
+  'coawp',
 ]);
 
 /** company|title key: one role at one employer, whatever the location. */
@@ -6258,10 +6277,23 @@ async function searchCompanySitemapPages(
 }
 
 // ---------------------------------------------------------------------------
-// SimplifyJobs (curated public internship list)
+// Curated public internship lists (SimplifyJobs, coawp)
 // ---------------------------------------------------------------------------
 
-const SIMPLIFY_RESULT_CAP = 250;
+const CURATED_RESULT_CAP = 250;
+
+type CuratedSource = Extract<InternshipSource, 'SimplifyJobs' | 'coawp'>;
+
+/** Kept in memory per instance: filtering them again costs no request. */
+const CURATED_LISTS: Record<CuratedSource, () => Promise<CuratedLoad>> = {
+  SimplifyJobs: () => loadSimplifyListings(),
+  coawp: () => loadCoawpListings(),
+};
+const CURATED_SOURCES = Object.keys(CURATED_LISTS) as CuratedSource[];
+
+function isCuratedSource(source: string): source is CuratedSource {
+  return (CURATED_SOURCES as string[]).includes(source);
+}
 
 function termIsPastCycle(term: string, now: number): boolean {
   const match = normalizeText(term).match(/\b(summer|fall|spring|winter)\s+(20\d{2})\b/);
@@ -6269,7 +6301,10 @@ function termIsPastCycle(term: string, now: number): boolean {
   return isPastSeasonCycle(match[1], Number(match[2]), now);
 }
 
-function simplifyListingToResult(listing: SimplifyListing): InternshipSearchResult {
+function curatedListingToResult(
+  source: CuratedSource,
+  listing: CuratedListing,
+): InternshipSearchResult {
   const location = listing.locations.join('; ') || 'See posting';
   const terms = listing.terms.filter((term) => term && term !== 'N/A');
   const details = [
@@ -6278,20 +6313,21 @@ function simplifyListingToResult(listing: SimplifyListing): InternshipSearchResu
     listing.sponsorship && listing.sponsorship !== 'Other' ? listing.sponsorship : undefined,
   ].filter(Boolean);
   return {
-    id: stableId('SimplifyJobs', listing.id, listing.title, listing.company),
+    id: stableId(source, listing.id, listing.title, listing.company),
     title: listing.title,
     company: listing.company,
     location,
     description: `${details.join(' · ')}.`,
     applyUrl: listing.url,
     postedAt: normalizeUnixPostingDate(listing.datePosted),
-    modality: inferModality(`${listing.title} ${location}`),
-    source: 'SimplifyJobs',
+    modality: listing.modality ?? inferModality(`${listing.title} ${location}`),
+    source,
     ...(terms.length > 0 ? { terms } : {}),
   };
 }
 
-async function searchSimplifyListings(
+async function searchCuratedListings(
+  source: CuratedSource,
   query: string,
   options: {
     location?: string | null;
@@ -6300,7 +6336,7 @@ async function searchSimplifyListings(
     season?: SearchOptions['season'];
   },
 ): Promise<InternshipSearchResult[]> {
-  const load = await loadSimplifyListings();
+  const load = await CURATED_LISTS[source]();
   if (load.state === 'pending') return []; // cold instance: reported as skipped
   markSourceUsed();
   if (load.state === 'failed') {
@@ -6323,7 +6359,7 @@ async function searchSimplifyListings(
         continue;
       }
     }
-    const result = simplifyListingToResult(listing);
+    const result = curatedListingToResult(source, listing);
     if (
       !matchesSearchLocationPolicy(
         result.location,
@@ -6347,7 +6383,7 @@ async function searchSimplifyListings(
   }
   return matches
     .sort((a, b) => postingDateTimestamp(b.postedAt) - postingDateTimestamp(a.postedAt))
-    .slice(0, SIMPLIFY_RESULT_CAP);
+    .slice(0, CURATED_RESULT_CAP);
 }
 
 // ---------------------------------------------------------------------------
@@ -6380,6 +6416,126 @@ function isRecognizedPlace(candidate: string): boolean {
   if (stateAliasesForFilter(candidate).length > 0) return true;
   if (classifyLocation(candidate) !== 'unknown') return true;
   return false;
+}
+
+/** Large cities people type that need no entry in US_CITY_STATES (listings write their state). */
+const MORE_QUERY_CITIES = [
+  'albuquerque',
+  'arlington',
+  'baltimore',
+  'boulder',
+  'brooklyn',
+  'buffalo',
+  'cincinnati',
+  'cleveland',
+  'colorado springs',
+  'columbus',
+  'coral gables',
+  'fort worth',
+  'hartford',
+  'irvine',
+  'jacksonville',
+  'kansas city',
+  'las vegas',
+  'louisville',
+  'manhattan',
+  'memphis',
+  'milwaukee',
+  'new haven',
+  'new orleans',
+  'oakland',
+  'oklahoma city',
+  'omaha',
+  'richmond',
+  'sacramento',
+  'san antonio',
+  'santa monica',
+  'stamford',
+  'tucson',
+  'tulsa',
+  'west palm beach',
+];
+const QUERY_CITIES = new Set([...Object.keys(US_CITY_STATES), ...MORE_QUERY_CITIES, 'new york']);
+const QUERY_PLACES = new Set([
+  ...QUERY_CITIES,
+  ...Object.keys(US_CITY_SHORTHANDS),
+  ...Object.keys(US_STATE_ALIASES),
+]);
+/** State codes that are not also a role word ("PR", "IT" and "ME" are). */
+const QUERY_STATE_CODES = new Set(['NY', 'NJ', 'CA', 'TX', 'FL', 'IL']);
+const QUERY_FILLER =
+  /^(?:interns?|internships?|co-?ops?|jobs?|roles?|opportunities|summer|fall|autumn|spring|winter|20\d{2})$/i;
+/** "University of Miami", "Bank of New York": the place belongs to a name. */
+const NAME_BEFORE_PLACE =
+  /^(?:of|at|the|and|or|&|university|college|bank|port|state|greater|central|north|northern|south|southern|east|eastern|west|western)$/i;
+const NAME_AFTER_PLACE =
+  /^(?:group|company|co|inc|llc|corp|corporation|partners|university|college|state)$/i;
+const MAX_PLACE_WORDS = 4;
+
+function isQueryPlace(words: string[]): boolean {
+  // A dash or bracket around the place is punctuation, not part of it.
+  if (words.some((word) => !/^[a-z]/i.test(word))) return false;
+  const text = words.join(' ').replace(/[^a-z]+$/i, '');
+  if (QUERY_PLACES.has(normalizeLocationText(text))) return true;
+  if (words.length === 1) return QUERY_STATE_CODES.has(text);
+  const code = normalizeLocationText(words[words.length - 1] ?? '');
+  return (
+    code.length === 2 &&
+    US_STATE_CODE_ALIASES.has(code) &&
+    QUERY_CITIES.has(normalizeLocationText(words.slice(0, -1).join(' ')))
+  );
+}
+
+/** True when the words open with a role ("product management ..."), not with the rest of a name. */
+function opensWithRole(words: string[]): boolean {
+  if (words.some((word) => NAME_AFTER_PLACE.test(word))) return false;
+  for (let length = 1; length <= Math.min(3, words.length); length++) {
+    if (recognizedRoleFields(words.slice(0, length).join(' ')).length === 0) continue;
+    // "Scientific marketing" is recognized without its first word, so that word is a name.
+    return length === 1 || recognizedRoleFields(words.slice(1, length).join(' ')).length === 0;
+  }
+  return false;
+}
+
+/**
+ * A U.S. place typed without "in": "product management miami", "NYC marketing
+ * internship".  Only known places at the end or the start of the query count,
+ * and never one that is part of an employer or school name.
+ */
+function findBarePlace(text: string): { place: string; rest: string } | null {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  const isFiller = (word: string | undefined) =>
+    word !== undefined && (QUERY_FILLER.test(word.replace(/,$/, '')) || /^[^a-z0-9]+$/i.test(word));
+  let start = 0;
+  let end = words.length;
+  while (start < end && isFiller(words[start])) start++;
+  while (end > start && isFiller(words[end - 1])) end--;
+
+  const without = (from: number, to: number) => ({
+    place: words
+      .slice(from, to)
+      .join(' ')
+      .replace(/[^a-z]+$/i, ''),
+    rest: [...words.slice(0, from), ...words.slice(to)]
+      .join(' ')
+      .replace(/[\s,\u2013\u2014-]+$/, ''),
+  });
+  for (let length = Math.min(MAX_PLACE_WORDS, end - start); length >= 1; length--) {
+    const from = end - length;
+    if (!isQueryPlace(words.slice(from, end))) continue;
+    const before = from > start ? (words[from - 1] ?? '') : '';
+    if (NAME_BEFORE_PLACE.test(before) || QUERY_STATE_CODES.has(before)) return null;
+    return without(from, end);
+  }
+  for (let length = Math.min(MAX_PLACE_WORDS, end - start - 1); length >= 1; length--) {
+    const to = start + length;
+    if (!isQueryPlace(words.slice(start, to))) continue;
+    const rest = words.slice(to, end);
+    const isBostonConsulting =
+      /^boston$/i.test(words[start] ?? '') && /^consulting$/i.test(rest[0] ?? '');
+    return !isBostonConsulting && opensWithRole(rest) ? without(start, to) : null;
+  }
+  return null;
 }
 
 export function interpretSearchQuery(raw: string): QueryInterpretation {
@@ -6417,6 +6573,13 @@ export function interpretSearchQuery(raw: string): QueryInterpretation {
     if (isRecognizedPlace(candidate)) {
       location = candidate;
       text = text.replace(place[0], ' ');
+    }
+  }
+  if (!location) {
+    const bare = findBarePlace(text);
+    if (bare) {
+      location = bare.place;
+      text = bare.rest;
     }
   }
 
@@ -6802,13 +6965,20 @@ export async function searchInternshipsDetailed(
               () => searchCompanySitemapPages(primaryProviderQuery, effective.company),
               { bestEffort: true },
             ),
-            runSource('SimplifyJobs', () =>
-              searchSimplifyListings(effectiveQuery, {
-                location: effective.location,
-                includeNonUs: effective.includeNonUs,
-                company: effective.company,
-                season: effective.season,
-              }),
+            ...CURATED_SOURCES.map((source) =>
+              runSource(
+                source,
+                () =>
+                  searchCuratedListings(source, effectiveQuery, {
+                    location: effective.location,
+                    includeNonUs: effective.includeNonUs,
+                    company: effective.company,
+                    season: effective.season,
+                  }),
+                // Mostly the same jobs as the other sources: an outage of this
+                // list alone should not warn people or stop answers being reused.
+                { bestEffort: source === 'coawp' },
+              ),
             ),
             runSource('Google Jobs', () =>
               flat(
@@ -6923,25 +7093,29 @@ export async function searchInternshipsDetailed(
               company: effective.company,
             }));
       if (widening) {
-        // 1. Related fields among the listings already fetched, plus the SimplifyJobs
-        //    list held in memory (it is filtered by field when read): no extra requests.
+        // 1. Related fields among the listings already fetched, plus the curated lists
+        //    held in memory (they are filtered by field when read): no extra requests.
         const fields = relatedFieldsFor(effectiveQuery);
         widenFields = fields;
-        const simplifyLoaded = diagnostics.some(
-          (entry) => entry.source === 'SimplifyJobs' && ['ok', 'empty'].includes(entry.status),
+        const loadedLists = CURATED_SOURCES.filter((source) =>
+          diagnostics.some(
+            (entry) => entry.source === source && ['ok', 'empty'].includes(entry.status),
+          ),
         );
-        if (!cached && simplifyLoaded && fields.length > 0) {
-          const fromSimplify = await flat(
-            fields.map((field) =>
-              searchSimplifyListings(field, {
-                location: effective.location,
-                includeNonUs: effective.includeNonUs,
-                company: effective.company,
-                season: effective.season,
-              }),
+        if (!cached && loadedLists.length > 0 && fields.length > 0) {
+          const fromLists = await flat(
+            loadedLists.flatMap((source) =>
+              fields.map((field) =>
+                searchCuratedListings(source, field, {
+                  location: effective.location,
+                  includeNonUs: effective.includeNonUs,
+                  company: effective.company,
+                  season: effective.season,
+                }),
+              ),
             ),
           );
-          raw = [...raw, ...fromSimplify];
+          raw = [...raw, ...fromLists];
         }
         related = relatedFieldMatches(raw, scoring, fields, scored);
         // 2. Still thin: one more page of the main query, and the related fields on JSearch.
@@ -7026,9 +7200,9 @@ export async function searchInternshipsDetailed(
       );
       if (cacheKey && !cached) {
         // Keep only a complete answer: a failed source may succeed next time, and a
-        // cold instance skips SimplifyJobs on its first search.
+        // cold instance skips the curated lists on its first search.
         const skipped = diagnostics.some(
-          (entry) => entry.source === 'SimplifyJobs' && entry.status === 'skipped',
+          (entry) => isCuratedSource(entry.source) && entry.status === 'skipped',
         );
         const storable =
           summary.failedSources.length === 0 &&
@@ -7087,6 +7261,7 @@ export const __testing = {
   mapSocialWebResult,
   webResultEmployer,
   isActionablePosting,
+  seasonSignalForResult,
   hasFullTimeCareerSignal,
   inferModality,
   scoreAndFilterResults: (raw: InternshipSearchResult[], options: SearchOptions) =>

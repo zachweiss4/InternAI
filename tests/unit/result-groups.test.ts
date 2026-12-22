@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { appliedTarget, groupIds, isGroupMarked, sortForDisplay } from '@/lib/search/result-groups';
+import {
+  appliedKeys,
+  appliedTarget,
+  groupIds,
+  isGroupApplied,
+  isGroupMarked,
+  sortForDisplay,
+} from '@/lib/search/result-groups';
 
 describe('grouped result cards', () => {
   const card = { id: 'a', otherLocations: [{ id: 'b' }, { id: 'c' }] };
@@ -74,5 +81,31 @@ describe('which listing "Mark as Applied" records on a grouped card', () => {
     expect(appliedTarget(card, 'a')).toEqual({ id: 'a', applyUrl: card.applyUrl });
     expect(appliedTarget(card, null)).toEqual({ id: 'a', applyUrl: card.applyUrl });
     expect(appliedTarget(card, 'not-on-this-card')).toEqual({ id: 'a', applyUrl: card.applyUrl });
+  });
+});
+
+describe('jobs already applied to', () => {
+  const card = {
+    id: 'simplifyjobs:1',
+    applyUrl: 'https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin/Intern_R1?source=x',
+    otherLocations: [{ id: 'simplifyjobs:2', applyUrl: 'https://jobs.lever.co/acme/abc' }],
+  };
+
+  it('recognises the same posting found through another source', () => {
+    const applied = new Set(
+      appliedKeys({
+        jobId: 'google-jobs:99',
+        applyUrl: 'https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Intern_R1',
+      }),
+    );
+    expect(isGroupApplied(card, applied)).toBe(true);
+    expect(isGroupApplied({ ...card, applyUrl: 'https://acme.example/2' }, applied)).toBe(false);
+  });
+
+  it('recognises the id, and a posting folded into the card as another location', () => {
+    expect(isGroupApplied(card, new Set(['simplifyjobs:1']))).toBe(true);
+    const lever = appliedKeys({ jobId: 'x', applyUrl: 'https://jobs.lever.co/acme/abc/' });
+    expect(isGroupApplied(card, new Set(lever))).toBe(true);
+    expect(isGroupApplied(card, new Set())).toBe(false);
   });
 });

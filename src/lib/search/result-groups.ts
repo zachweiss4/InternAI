@@ -1,3 +1,5 @@
+import { canonicalPostingUrl } from '@/lib/search/posting-url';
+
 // Helpers for result cards that stand for one role in several locations.
 // Client-safe: no server imports.
 
@@ -13,6 +15,26 @@ export function groupIds(result: GroupedResult): string[] {
 /** True when the card, or any location folded into it, is in `marked` (saved or applied ids). */
 export function isGroupMarked(result: GroupedResult, marked: ReadonlySet<string>): boolean {
   return groupIds(result).some((id) => marked.has(id));
+}
+
+/** What marks a job as applied to: its id, and its posting link for the same job from another source. */
+export function appliedKeys(application: { jobId: string; applyUrl: string }): string[] {
+  const canonical = canonicalPostingUrl(application.applyUrl);
+  return canonical ? [application.jobId, `posting:${canonical}`] : [application.jobId];
+}
+
+/** True when the card, or any location folded into it, was already applied to. */
+export function isGroupApplied(
+  result: {
+    id: string;
+    applyUrl: string;
+    otherLocations?: Array<{ id: string; applyUrl: string }>;
+  },
+  applied: ReadonlySet<string>,
+): boolean {
+  return [result, ...(result.otherLocations ?? [])].some((entry) =>
+    appliedKeys({ jobId: entry.id, applyUrl: entry.applyUrl }).some((key) => applied.has(key)),
+  );
 }
 
 type DisplayResult = {
