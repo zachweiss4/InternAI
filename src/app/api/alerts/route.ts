@@ -5,6 +5,9 @@ import { AlertCreate, AlertResponse, AlertsListResponse } from '@/lib/contracts/
 import { prisma } from '@/lib/db';
 import { requireAuth, type SessionUser } from '@/lib/require-auth';
 
+/** Every alert runs its own searches each time it is due. */
+const MAX_ALERTS_PER_USER = 20;
+
 export async function GET(req: Request) {
   let user: SessionUser;
   try {
@@ -55,6 +58,14 @@ export async function POST(req: Request) {
   }
 
   try {
+    if ((await prisma.jobAlert.count({ where: { userId: user.id } })) >= MAX_ALERTS_PER_USER) {
+      return Response.json(
+        {
+          error: `You can have up to ${MAX_ALERTS_PER_USER} alerts. Delete or edit one to add another.`,
+        },
+        { status: 400 },
+      );
+    }
     const row = await prisma.jobAlert.create({
       data: { userId: user.id, ...data },
     });

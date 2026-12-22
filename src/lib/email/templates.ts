@@ -86,6 +86,8 @@ export function jobAlertEmail(input: {
     salaryMax?: number;
     salaryPeriod?: SalaryPeriod;
   }>;
+  /** New matches that did not fit in this email. */
+  moreJobs?: number;
   searchUrl: string;
 }): EmailContent {
   const {
@@ -97,8 +99,13 @@ export function jobAlertEmail(input: {
     locations = [],
     season,
     jobs,
+    moreJobs = 0,
     searchUrl,
   } = input;
+  const moreLine =
+    moreJobs > 0
+      ? `${moreJobs} more new ${moreJobs === 1 ? 'match is' : 'matches are'} waiting. Your next alert email will include more of them, or you can search now.`
+      : null;
   const fields = fieldNames.length > 0 ? fieldNames : field ? [field] : [];
   const fieldLabel = fields.length > 0 ? fields.join(', ') : 'any field';
   const companyLabel = companyNames.length > 0 ? companyNames.join(', ') : 'any company';
@@ -120,6 +127,11 @@ export function jobAlertEmail(input: {
     '<h1 style="margin:0 0 16px;color:#111111;font-size:22px;">New internships for you</h1>',
     `<p style="margin:0 0 16px;color:#333333;font-size:15px;line-height:1.6;">Hi ${escapeHtml(name)}, here are new ${escapeHtml(seasonLabel)} internships from <strong>${escapeHtml(companyLabel)}</strong> or matching <strong>${escapeHtml(fieldLabel)}</strong> in <strong>${escapeHtml(locationLabel)}</strong>:</p>`,
     `<ul style="padding-left:20px;color:#333333;font-size:15px;line-height:1.6;">${jobItems}</ul>`,
+    ...(moreLine
+      ? [
+          `<p style="margin:0 0 16px;color:#333333;font-size:15px;line-height:1.6;">${escapeHtml(moreLine)}</p>`,
+        ]
+      : []),
     `<p style="margin:24px 0 0;"><a href="${escapeHtml(searchUrl)}" style="display:inline-block;padding:10px 20px;background:#111111;color:#ffffff;text-decoration:none;font-size:15px;">Search more internships →</a></p>`,
     '<div style="margin-top:24px;padding-top:16px;border-top:1px solid #e5e5e5;color:#999999;font-size:12px;">You received this because you have a job alert set up on InternAI.</div>',
     '</div>',
@@ -134,10 +146,40 @@ export function jobAlertEmail(input: {
         const pay = formatSalary(j.salaryMin, j.salaryMax, j.salaryPeriod);
         return `- ${j.title} at ${j.company} (${j.location})${pay ? ` · ${pay}` : ''}: ${j.applyUrl}`;
       }),
+      ...(moreLine ? [moreLine] : []),
     ],
     cta: { label: 'Search more internships →', url: searchUrl },
     footer: 'You received this because you have a job alert set up on InternAI.',
   });
 
+  return { subject, html, text };
+}
+
+/** "Did you hear back?" email covering every application that has been quiet for a week. */
+export function applicationReminderEmail(input: {
+  name: string;
+  applications: Array<{ jobTitle: string; company: string }>;
+  applicationsUrl: string;
+}): EmailContent {
+  const { name, applications, applicationsUrl } = input;
+  const only = applications.length === 1 ? applications[0] : undefined;
+  const subject = only
+    ? `Did you hear back from ${only.company}?`
+    : `Did you hear back from these ${applications.length} applications?`;
+  const { html, text } = renderEmail({
+    heading: subject,
+    body: [
+      `Hi ${name},`,
+      only
+        ? `It's been over a week since you applied to ${only.jobTitle} at ${only.company}. Did you hear back?`
+        : "It's been over a week since you applied to these internships. Did you hear back from any of them?",
+      ...(only
+        ? []
+        : applications.map((application) => `${application.company}: ${application.jobTitle}`)),
+    ],
+    cta: { label: 'Update application status', url: applicationsUrl },
+    footer:
+      'You received this because you track applications on InternAI. We ask once for each one.',
+  });
   return { subject, html, text };
 }

@@ -1,6 +1,9 @@
 import { uniqueTrimmed } from '@/lib/alerts/normalize';
 import type { SearchOptions } from '@/lib/search/internships';
 
+/** Every selected field, company and location is its own search, so one alert can need hundreds. */
+export const MAX_SEARCHES_PER_ALERT = 20;
+
 export type AlertSearchSource = 'field' | 'company' | 'location';
 
 export type AlertSearchRequest = SearchOptions & {
@@ -81,4 +84,15 @@ export function buildAlertSearchRequests(
   }
 
   return requests;
+}
+
+/**
+ * The searches for one run of an alert.  `runNumber` goes up by one each time
+ * the alert is due, so an alert with too many searches works through all of
+ * them over the following runs instead of only ever running the first ones.
+ */
+export function requestsForRun<T>(requests: T[], runNumber: number): T[] {
+  if (requests.length <= MAX_SEARCHES_PER_ALERT) return requests;
+  const start = (runNumber * MAX_SEARCHES_PER_ALERT) % requests.length;
+  return [...requests.slice(start), ...requests.slice(0, start)].slice(0, MAX_SEARCHES_PER_ALERT);
 }

@@ -3,6 +3,7 @@ import {
   alertFields,
   alertLocations,
   buildAlertSearchRequests,
+  requestsForRun,
 } from '@/lib/alerts/search-requests';
 import { assertCronAuthorized } from '@/lib/cron';
 import { prisma } from '@/lib/db';
@@ -14,13 +15,26 @@ import {
   type InternshipSearchResult,
   searchInternshipsDetailed,
 } from '@/lib/search/internships';
+import { loadSimplifyListings } from '@/lib/search/simplify-listings';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const ALERT_RESULT_LIMIT = 12;
+/** Newest listings read per search.  More than one email holds, so a busy day is not cut short. */
+const ALERT_RESULT_LIMIT = 60;
+const JOBS_PER_EMAIL = 10;
+/**
+ * The cron is daily but its start time moves, and a run is stamped after its
+ * searches finish.  Without slack, the next day's run is seconds too early and
+ * a daily alert only runs every other day.
+ */
+const CADENCE_SLACK_MS = 6 * 60 * 60 * 1000;
+/** Sources can list a job some days after its posting date. */
+const LISTING_LAG_MS = 14 * DAY_MS;
+/** A cold instance has no copy of the shared list yet; wait for it once instead of per search. */
+const LIST_PRELOAD_MS = 15_000;
 /** Per-search provider budget inside the cron (shorter than interactive search). */
 const ALERT_SEARCH_DEADLINE_MS = 15_000;
 /** Stop starting new alerts after this; unprocessed alerts are picked up next run. */
@@ -52,6 +66,26 @@ function dedupeJobs(jobs: InternshipSearchResult[]): InternshipSearchResult[] {
   return [...seen.values()];
 }
 
+/** One job from each search in turn, so the first field cannot fill the whole email. */
+function takeTurns<T>(lists: T[][]): T[] {
+  const longest = Math.max(0, ...lists.map((list) => list.length));
+  const merged: T[] = [];
+  for (let index = 0; index < longest; index++) {
+    for (const list of lists) {
+      const item = list[index];
+      if (item !== undefined) merged.push(item);
+    }
+  }
+  return merged;
+}
+
+/** Posted well before the alert existed, so it is not news even if this run is the first to see it. */
+function predatesAlert(job: InternshipSearchResult, alertCreatedAt: Date | null): boolean {
+  if (!job.postedAt || !alertCreatedAt) return false;
+  const posted = Date.parse(job.postedAt);
+  return Number.isFinite(posted) && posted < alertCreatedAt.getTime() - LISTING_LAG_MS;
+}
+
 function searchUrlForAlert(alert: {
   field: string | null;
   fieldNames?: string[];
@@ -77,15 +111,19 @@ function searchUrlForAlert(alert: {
   return `${env.NEXT_PUBLIC_APP_URL}/search?${params.toString()}`;
 }
 
-async function fetchAlertJobs(alert: {
-  field: string | null;
-  fieldNames: string[];
-  location: string | null;
-  locations: string[];
-  season: string | null;
-  companyNames: string[];
-}): Promise<{ jobs: InternshipSearchResult[]; unavailable: boolean; partial: boolean }> {
-  const searches = buildAlertSearchRequests(alert, ALERT_RESULT_LIMIT).map((request) =>
+async function fetchAlertJobs(
+  alert: {
+    field: string | null;
+    fieldNames: string[];
+    location: string | null;
+    locations: string[];
+    season: string | null;
+    companyNames: string[];
+  },
+  runNumber: number,
+): Promise<{ jobs: InternshipSearchResult[]; unavailable: boolean; partial: boolean }> {
+  const requests = requestsForRun(buildAlertSearchRequests(alert, ALERT_RESULT_LIMIT), runNumber);
+  const searches = requests.map((request) =>
     searchInternshipsDetailed(request, { deadlineMs: ALERT_SEARCH_DEADLINE_MS }),
   );
 
@@ -108,10 +146,7 @@ async function fetchAlertJobs(alert: {
   );
 
   return {
-    jobs: dedupeJobs(responses.flatMap((response) => response.results)).slice(
-      0,
-      ALERT_RESULT_LIMIT,
-    ),
+    jobs: dedupeJobs(takeTurns(responses.map((response) => response.results))),
     unavailable,
     partial,
   };
@@ -141,7 +176,10 @@ export async function GET(req: Request) {
     newJobTitles: string[];
   }> = [];
 
-  const allAlerts = await prisma.jobAlert.findMany();
+  // Longest wait first: if this run is out of time, the alerts it left go first tomorrow.
+  const allAlerts = (await prisma.jobAlert.findMany()).sort(
+    (a, b) => (a.lastCheckedAt?.getTime() ?? 0) - (b.lastCheckedAt?.getTime() ?? 0),
+  );
   if (allAlerts.length === 0) {
     return Response.json({ sent: 0, checked: 0 });
   }
@@ -168,6 +206,7 @@ export async function GET(req: Request) {
   let errors = 0;
   let deferred = 0;
   let unavailable = 0;
+  let listsLoaded = false;
   for (const alert of allAlerts) {
     if (Date.now() - started > CRON_WORK_BUDGET_MS) {
       // Out of time for this invocation; lastCheckedAt is untouched so these run next time.
@@ -178,7 +217,7 @@ export async function GET(req: Request) {
       const timeframeDays = TIMEFRAME_DAYS[alert.timeframe] ?? 1;
       if (
         alert.lastCheckedAt &&
-        Date.now() - alert.lastCheckedAt.getTime() < timeframeDays * DAY_MS
+        Date.now() - alert.lastCheckedAt.getTime() < timeframeDays * DAY_MS - CADENCE_SLACK_MS
       ) {
         skipped++;
         continue;
@@ -196,7 +235,15 @@ export async function GET(req: Request) {
         continue;
       }
 
-      const { jobs, unavailable: searchUnavailable, partial } = await fetchAlertJobs(alert);
+      if (!listsLoaded) {
+        listsLoaded = true;
+        await loadSimplifyListings(LIST_PRELOAD_MS);
+      }
+      const {
+        jobs,
+        unavailable: searchUnavailable,
+        partial,
+      } = await fetchAlertJobs(alert, Math.floor(started / DAY_MS / timeframeDays));
       if (searchUnavailable) {
         unavailable++;
         if (dryRun) {
@@ -230,14 +277,27 @@ export async function GET(req: Request) {
         continue;
       }
 
-      const alreadySent = await prisma.jobAlertSentJob.findMany({
-        where: { alertId: alert.id },
-        select: { jobId: true },
-      });
-      const alreadySentIds = new Set(alreadySent.map((job) => job.jobId));
+      const [alreadySent, applications] = await Promise.all([
+        prisma.jobAlertSentJob.findMany({
+          where: { alertId: alert.id },
+          select: { jobId: true },
+        }),
+        prisma.jobApplication.findMany({
+          where: { userId: alert.userId },
+          select: { jobId: true, applyUrl: true },
+        }),
+      ]);
+      const known = new Set(alreadySent.map((job) => job.jobId));
+      for (const application of applications) {
+        known.add(application.jobId);
+        const canonical = canonicalPostingUrl(application.applyUrl);
+        if (canonical) known.add(`posting:${canonical}`);
+      }
       const newJobs = jobs.filter(
-        (job) => !alreadySentIds.has(job.id) && !alreadySentIds.has(postingKey(job)),
+        (job) =>
+          !known.has(job.id) && !known.has(postingKey(job)) && !predatesAlert(job, alert.createdAt),
       );
+      const emailedJobs = newJobs.slice(0, JOBS_PER_EMAIL);
 
       if (dryRun) {
         dryRunReport.push({
@@ -250,7 +310,7 @@ export async function GET(req: Request) {
           partial,
           jobs: jobs.length,
           newJobs: newJobs.length,
-          newJobTitles: newJobs.slice(0, 5).map((job) => `${job.title} — ${job.company}`),
+          newJobTitles: emailedJobs.map((job) => `${job.title} — ${job.company}`),
         });
         continue;
       }
@@ -287,13 +347,15 @@ export async function GET(req: Request) {
           location: alert.location,
           locations: alertLocations(alert),
           season: alert.season,
-          jobs: newJobs.slice(0, 5),
+          jobs: emailedJobs,
+          moreJobs: newJobs.length - emailedJobs.length,
           searchUrl,
         }),
       });
 
       await prisma.jobAlertSentJob.createMany({
-        data: seenJobRows(alert.id, newJobs),
+        // Only what the email listed; the rest is still new next time.
+        data: seenJobRows(alert.id, emailedJobs),
         skipDuplicates: true,
       });
 
@@ -302,7 +364,8 @@ export async function GET(req: Request) {
         data: { lastCheckedAt: new Date(), lastNotifiedAt: new Date() },
       });
       sent++;
-    } catch {
+    } catch (error) {
+      console.error(`Job alert ${alert.id} failed`, error);
       errors++;
     }
   }

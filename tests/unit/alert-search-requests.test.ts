@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { buildAlertSearchRequests, hasAlertCriteria } from '@/lib/alerts/search-requests';
+import {
+  buildAlertSearchRequests,
+  hasAlertCriteria,
+  MAX_SEARCHES_PER_ALERT,
+  requestsForRun,
+} from '@/lib/alerts/search-requests';
 
 describe('alert search requests', () => {
   it('does not create a broad search for empty alerts', () => {
@@ -106,5 +111,16 @@ describe('alert search requests', () => {
         limit: 8,
       },
     ]);
+  });
+
+  it('caps the searches in one run and covers the rest on the following days', () => {
+    const requests = Array.from({ length: 45 }, (_, n) => ({
+      source: 'field' as const,
+      query: `field ${n}`,
+    }));
+    const days = [0, 1, 2].map((day) => requestsForRun(requests, day));
+    for (const day of days) expect(day).toHaveLength(MAX_SEARCHES_PER_ALERT);
+    expect(new Set(days.flat().map((request) => request.query)).size).toBe(45);
+    expect(requestsForRun(requests.slice(0, 5), 3)).toEqual(requests.slice(0, 5));
   });
 });
