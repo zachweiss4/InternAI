@@ -183,3 +183,20 @@ export function applicationReminderEmail(input: {
   });
   return { subject, html, text };
 }
+
+export function passwordResetEmail(input: {
+  name: string;
+  resetUrl: string;
+  minutes: number;
+}): EmailContent {
+  const { html, text } = renderEmail({
+    heading: 'Reset your InternAI password',
+    body: [
+      `Hi ${input.name},`,
+      `Use the button below to choose a new password. The link works once and expires in ${input.minutes} minutes.`,
+      'If you did not ask for this, you can ignore this email. Your password stays the same.',
+    ],
+    cta: { label: 'Choose a new password', url: input.resetUrl },
+  });
+  return { subject: 'Reset your InternAI password', html, text };
+}

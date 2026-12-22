@@ -19,11 +19,36 @@
 //   } } } },
 
 import type { BetterAuthOptions } from 'better-auth';
+import { after } from 'next/server';
 import { prisma } from '@/lib/db';
+import { sendEmail } from '@/lib/email/send';
+import { passwordResetEmail } from '@/lib/email/templates';
+import { env } from '@/lib/env';
+
+const RESET_LINK_MINUTES = 60;
 
 export const authConfig: BetterAuthOptions = {
   emailAndPassword: {
     enabled: true,
+    resetPasswordTokenExpiresIn: RESET_LINK_MINUTES * 60,
+    revokeSessionsOnPasswordReset: true,
+    // The link is built here and not from the request, so nobody can have the
+    // token sent to another site.  It goes out after the response: a slower
+    // answer would show which email addresses have an account.
+    sendResetPassword: async ({ user, token }) => {
+      after(() =>
+        sendEmail({
+          to: user.email,
+          ...passwordResetEmail({
+            name: user.name || 'there',
+            resetUrl: `${env.NEXT_PUBLIC_APP_URL.replace(/\/+$/, '')}/reset-password?token=${encodeURIComponent(token)}`,
+            minutes: RESET_LINK_MINUTES,
+          }),
+        }).catch((error) => {
+          console.error(`Password reset email failed for user ${user.id}`, error);
+        }),
+      );
+    },
   },
   databaseHooks: {
     user: {

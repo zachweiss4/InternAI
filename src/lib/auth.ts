@@ -7,39 +7,12 @@ import { betterAuth } from 'better-auth';
 import { prismaAdapter } from 'better-auth/adapters/prisma';
 import { admin } from 'better-auth/plugins';
 import { authConfig } from '@/lib/auth-config';
+import { trustedAuthOrigins } from '@/lib/auth-origins';
 import { prisma } from '@/lib/db';
 import { env } from '@/lib/env';
 
 // Compose the owner-admin grant with the app's hooks — don't overwrite them.
 const appHooks = authConfig.databaseHooks;
-
-function originOf(value?: string | null): string | null {
-  if (!value) return null;
-  try {
-    const withProtocol = value.startsWith('http') ? value : `https://${value}`;
-    return new URL(withProtocol).origin;
-  } catch {
-    return null;
-  }
-}
-
-function trustedOriginsFromRequest(request?: Request): string[] {
-  const origin = request?.headers.get('origin');
-  const forwardedHost = request?.headers.get('x-forwarded-host');
-  const host = request?.headers.get('host');
-  const forwardedProto = request?.headers.get('x-forwarded-proto') ?? 'https';
-
-  return [
-    originOf(env.BETTER_AUTH_URL),
-    originOf(env.NEXT_PUBLIC_APP_URL),
-    originOf(process.env.VERCEL_URL),
-    originOf(origin),
-    forwardedHost ? originOf(`${forwardedProto}://${forwardedHost}`) : null,
-    host ? originOf(`${forwardedProto}://${host}`) : null,
-    'http://localhost:3000',
-    'http://localhost:3008',
-  ].filter((value): value is string => Boolean(value));
-}
 
 export const auth = betterAuth({
   ...authConfig,
@@ -48,7 +21,7 @@ export const auth = betterAuth({
   }),
   secret: env.BETTER_AUTH_SECRET,
   baseURL: env.BETTER_AUTH_URL,
-  trustedOrigins: (request) => trustedOriginsFromRequest(request),
+  trustedOrigins: trustedAuthOrigins(process.env),
   databaseHooks: {
     ...appHooks,
     user: {

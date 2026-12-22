@@ -1,6 +1,7 @@
 // @:user-owned
 'use client';
 
+import Link from 'next/link';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -50,7 +51,15 @@ export function SignInForm() {
         required
         aria-invalid={error ? true : undefined}
       />
-      <Label htmlFor="sign-in-password">Password</Label>
+      <div className="flex items-center justify-between">
+        <Label htmlFor="sign-in-password">Password</Label>
+        <Link
+          href="/forgot-password"
+          className="text-small text-brand-600 underline-offset-2 hover:underline"
+        >
+          Forgot password?
+        </Link>
+      </div>
       <Input
         id="sign-in-password"
         name="password"
