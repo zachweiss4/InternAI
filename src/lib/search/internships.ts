@@ -1137,17 +1137,36 @@ async function postProviderJson<T>(
   });
 }
 
-function stripHtml(input?: string | null): string | undefined {
+const SUMMARY_LENGTH = 500;
+/** Enough of a description to fill a summary, unless most of it is markup or spaces. */
+const SUMMARY_SOURCE_LENGTH = 1500;
+
+/** The first 500 characters of a description, as plain text. */
+export function stripHtml(input?: string | null): string | undefined {
   if (!input) return undefined;
-  return input
+  if (input.length > SUMMARY_SOURCE_LENGTH) {
+    let start = input.slice(0, SUMMARY_SOURCE_LENGTH);
+    // Leave out a tag that the cut would split.
+    const open = start.indexOf('<', start.lastIndexOf('>') + 1);
+    if (open >= 0) start = start.slice(0, open);
+    if (!/<(?:style|script)/i.test(start)) {
+      const text = htmlToText(start);
+      // The last few characters may be half of an entity; the summary must end before them.
+      if (text.length > SUMMARY_LENGTH + 10) return text.slice(0, SUMMARY_LENGTH);
+    }
+  }
+  return htmlToText(input).slice(0, SUMMARY_LENGTH);
+}
+
+function htmlToText(html: string): string {
+  return html
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/g, ' ')
     .replace(/&amp;/g, '&')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 500);
+    .trim();
 }
 
 function decodeHtml(input: string): string {
@@ -3212,6 +3231,7 @@ function inferModality(primary: string, description = ''): 'remote' | 'hybrid' |
   const lower = primary.toLowerCase();
   if (/\bremote\b|work from home|\bwfh\b/.test(lower)) return 'remote';
   if (/\bhybrid\b/.test(lower)) return 'hybrid';
+  if (!/remote|hybrid/i.test(description)) return 'on-site';
   const text = description.toLowerCase();
   const negated = /\b(not|non|no)[-\s]+(a\s+)?(remote|hybrid)\b/.test(text);
   if (!negated) {
