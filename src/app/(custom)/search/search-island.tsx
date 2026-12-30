@@ -2,7 +2,16 @@
 
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -529,9 +538,12 @@ const ResultCard = memo(function ResultCard({
   );
 });
 
+/** Enough to fill the window and what can be scrolled to while the rest is added. */
+const FIRST_CARDS = 20;
+
 /** Memoized: typing in the search form must not render the results again. */
 const ResultList = memo(function ResultList({
-  results,
+  results: allResults,
   applied,
   savedJobIds,
   ...actions
@@ -541,6 +553,8 @@ const ResultList = memo(function ResultList({
   savedJobIds: ReadonlySet<string>;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
+  // Show the first cards at once and add the rest right after, without blocking the page.
+  const results = useDeferredValue(allResults, allResults.slice(0, FIRST_CARDS));
   const appliedIds = useMemo(
     () => new Set(results.filter((result) => isGroupApplied(result, applied)).map(({ id }) => id)),
     [results, applied],
