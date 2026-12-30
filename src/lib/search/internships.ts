@@ -1189,7 +1189,7 @@ function includesNormalizedTerm(haystack: string, term: string): boolean {
  * A broad search scores ~5,000 listings; without this, location
  * classification and query-intent resolution dominated response time.
  */
-function memoizeString<T>(fn: (value: string) => T, maxEntries = 5000): (value: string) => T {
+function memoizeString<T>(fn: (value: string) => T, maxEntries = 20_000): (value: string) => T {
   const cache = new Map<string, T>();
   return (value: string) => {
     const hit = cache.get(value);
@@ -1241,13 +1241,16 @@ function containsLocationAlias(normalizedValue: string, alias: string): boolean 
   return normalizedValue === normalizedAlias || containsTokenSequence(valueTokens, aliasTokens);
 }
 
-function isUsLocationFilter(filter: string): boolean {
+/** How many different typed filters to remember the derived answers for. */
+const FILTER_MEMO_ENTRIES = 200;
+
+const isUsLocationFilter = memoizeString((filter: string): boolean => {
   const normalizedFilter = normalizeLocationText(filter);
   return (
     normalizedFilter === 'america' ||
     US_COUNTRY_ALIASES.some((alias) => normalizeLocationText(alias) === normalizedFilter)
   );
-}
+}, FILTER_MEMO_ENTRIES);
 
 function isKnownUsCityLocationFilter(filter: string): boolean {
   const normalizedFilter = normalizeLocationText(filter);
@@ -1261,7 +1264,7 @@ export function isWorldwideLocationFilter(filter?: string | null): boolean {
   );
 }
 
-function stateAliasesForFilter(filter: string): string[] {
+const stateAliasesForFilter = memoizeString((filter: string): string[] => {
   const normalizedFilter = normalizeLocationText(filter);
   for (const aliases of Object.values(US_STATE_ALIASES)) {
     if (aliases.some((alias) => normalizeLocationText(alias) === normalizedFilter)) {
@@ -1269,10 +1272,13 @@ function stateAliasesForFilter(filter: string): string[] {
     }
   }
   return [];
-}
+}, FILTER_MEMO_ENTRIES);
 
 /** Asked once per listing with the same filter, so the answer is kept. */
-const locationAliasesForFilter = memoizeString(locationAliasesForFilterUncached, 200);
+const locationAliasesForFilter = memoizeString(
+  locationAliasesForFilterUncached,
+  FILTER_MEMO_ENTRIES,
+);
 
 function locationAliasesForFilterUncached(filter: string): string[] {
   if (isUsLocationFilter(filter)) {
@@ -1682,7 +1688,10 @@ function hasExplicitNonUsLocationSignal(location: string): boolean {
 }
 
 function isExplicitNonUsLocationRequest(location?: string | null): boolean {
-  if (!location?.trim()) return false;
+  return location?.trim() ? namesPlaceOutsideUs(location) : false;
+}
+
+const namesPlaceOutsideUs = memoizeString((location: string): boolean => {
   if (isWorldwideLocationFilter(location)) return true;
   if (normalizeLocationText(location) === 'remote') return false;
   if (isUsLocationFilter(location)) return false;
@@ -1692,7 +1701,7 @@ function isExplicitNonUsLocationRequest(location?: string | null): boolean {
   if (hasExplicitNonUsLocationSignal(location)) return true;
 
   return true;
-}
+}, FILTER_MEMO_ENTRIES);
 
 function shouldApplyDefaultUsLocationPolicy(options: {
   location?: string | null;
@@ -1721,6 +1730,11 @@ export function matchesSearchLocationPolicy(
   return matchesLocationFilter(location, 'United States', modality);
 }
 
+/** A listing's location with city shorthands spelled out ("NYC" as "New York, NY"), normalized. */
+const expandedLocationText = memoizeString((location: string) =>
+  normalizeLocationText(splitLocationSegments(location).map(expandLocationShorthand).join(' ; ')),
+);
+
 export function matchesLocationFilter(
   location: string,
   filter?: string | null,
@@ -1738,9 +1752,7 @@ export function matchesLocationFilter(
     return classifyLocation(location) !== 'foreign';
   }
 
-  const expandedLocation = normalizeLocationText(
-    splitLocationSegments(location).map(expandLocationShorthand).join(' ; '),
-  );
+  const expandedLocation = expandedLocationText(location);
   if (
     locationAliasesForFilter(filter).some((alias) => containsLocationAlias(expandedLocation, alias))
   ) {
@@ -1756,7 +1768,7 @@ export function matchesLocationFilter(
   return false;
 }
 
-function stateNameForFilter(filter: string): string | null {
+const stateNameForFilter = memoizeString((filter: string): string | null => {
   const aliases = stateAliasesForFilter(filter);
   if (aliases.length === 0) return null;
   return (
@@ -1764,7 +1776,7 @@ function stateNameForFilter(filter: string): string | null {
       values.some((alias) => aliases.includes(alias)),
     )?.[0] ?? null
   );
-}
+}, FILTER_MEMO_ENTRIES);
 
 function providerLocationFilter(location?: string | null): string | null {
   if (!location?.trim()) return null;
