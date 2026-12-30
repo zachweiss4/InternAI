@@ -4719,12 +4719,20 @@ const boardMemory = createTtlCache<InternshipSearchResult[]>({
   maxEntries: 100,
 });
 
+/** Search pages and job pages of companies that are asked per query (Workday, Eightfold and others). */
+const pageMemory = createTtlCache<unknown>({ ttlMs: PROVIDER_MEMORY_TTL_MS, maxEntries: 800 });
+
+function rememberedPage<T>(key: string, load: () => Promise<T | null>): Promise<T | null> {
+  return remembered(pageMemory as TtlCache<T>, key, load);
+}
+
 async function searchBoard<T>(
   url: string,
+  companyName: string,
   toResults: (data: T) => InternshipSearchResult[],
   cacheDaily = true,
 ): Promise<InternshipSearchResult[]> {
-  const results = await remembered(boardMemory, url, async () => {
+  const results = await remembered(boardMemory, `${companyName}|${url}`, async () => {
     const data = await fetchJson<T>(url, cacheDaily);
     return data ? toResults(data) : null;
   });
@@ -4737,6 +4745,7 @@ function searchGreenhouseBoard(
 ): Promise<InternshipSearchResult[]> {
   return searchBoard<{ jobs?: GreenhouseJob[] }>(
     `https://boards-api.greenhouse.io/v1/boards/${board}/jobs?content=false`,
+    companyName,
     (data) =>
       (data.jobs ?? []).map((job) => ({
         id: stableId('Greenhouse', job.id, job.title, board),
@@ -4753,27 +4762,31 @@ function searchGreenhouseBoard(
 }
 
 function searchLeverBoard(company: string, companyName: string): Promise<InternshipSearchResult[]> {
-  return searchBoard<LeverJob[]>(`https://api.lever.co/v0/postings/${company}?mode=json`, (data) =>
-    data.map((job) => ({
-      id: stableId('Lever', job.id ?? job.hostedUrl ?? job.text ?? '', job.text ?? '', company),
-      title: job.text ?? 'Internship',
-      company: companyName,
-      location: job.categories?.location ?? 'Unknown',
-      description: stripHtml(job.descriptionPlain),
-      applyUrl: job.hostedUrl ?? `https://jobs.lever.co/${company}`,
-      postedAt: normalizeUnixPostingDate(job.createdAt),
-      modality: inferModality(
-        `${job.text ?? ''} ${job.categories?.location ?? ''}`,
-        job.descriptionPlain ?? '',
-      ),
-      source: 'Lever',
-    })),
+  return searchBoard<LeverJob[]>(
+    `https://api.lever.co/v0/postings/${company}?mode=json`,
+    companyName,
+    (data) =>
+      data.map((job) => ({
+        id: stableId('Lever', job.id ?? job.hostedUrl ?? job.text ?? '', job.text ?? '', company),
+        title: job.text ?? 'Internship',
+        company: companyName,
+        location: job.categories?.location ?? 'Unknown',
+        description: stripHtml(job.descriptionPlain),
+        applyUrl: job.hostedUrl ?? `https://jobs.lever.co/${company}`,
+        postedAt: normalizeUnixPostingDate(job.createdAt),
+        modality: inferModality(
+          `${job.text ?? ''} ${job.categories?.location ?? ''}`,
+          job.descriptionPlain ?? '',
+        ),
+        source: 'Lever',
+      })),
   );
 }
 
 function searchAshbyBoard(company: string, companyName: string): Promise<InternshipSearchResult[]> {
   return searchBoard<{ jobs?: AshbyJob[] }>(
     `https://api.ashbyhq.com/posting-api/job-board/${company}`,
+    companyName,
     (data) =>
       (data.jobs ?? []).map((job) => ({
         id: stableId('Ashby', job.id ?? job.jobUrl ?? job.title ?? '', job.title ?? '', company),
@@ -5698,7 +5711,9 @@ async function searchSmartRecruitersBoard(
       ),
   ]);
   const lists = await Promise.allSettled(
-    listUrls.map((url) => fetchJson<{ content?: SmartRecruitersPosting[] }>(url)),
+    listUrls.map((url) =>
+      rememberedPage(url, () => fetchJson<{ content?: SmartRecruitersPosting[] }>(url)),
+    ),
   );
   const postings = lists.flatMap((result) =>
     result.status === 'fulfilled' ? (result.value?.content ?? []) : [],
@@ -5718,7 +5733,7 @@ async function searchSmartRecruitersBoard(
           ? `https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(companyIdentifier)}/postings/${encodeURIComponent(id)}`
           : null);
       return detailUrl
-        ? fetchJson<SmartRecruitersPostingDetails>(detailUrl)
+        ? rememberedPage(detailUrl, () => fetchJson<SmartRecruitersPostingDetails>(detailUrl))
         : Promise.resolve(null);
     }),
   );
@@ -5759,9 +5774,8 @@ async function searchAmazonCompanyJobs(
         offset: '0',
         result_limit: '25',
       });
-      return fetchJson<{ jobs?: AmazonJob[] }>(
-        `https://www.amazon.jobs/en/search.json?${params.toString()}`,
-      );
+      const url = `https://www.amazon.jobs/en/search.json?${params.toString()}`;
+      return rememberedPage(url, () => fetchJson<{ jobs?: AmazonJob[] }>(url));
     });
   const settled = await Promise.allSettled(tasks);
   const jobs = settled.flatMap((result) =>
@@ -5904,13 +5918,27 @@ function requestText(
   );
 }
 
+interface WorkdayRequest {
+  body?: unknown;
+  /** Asked only when the request is really sent. */
+  cookie: () => Promise<string | undefined>;
+  referer: string;
+}
+
 /** Workday JSON request: POST when `body` is given, GET otherwise. */
-async function workdayJson<T>(
-  url: string,
-  request: { body?: unknown; cookie?: string; referer?: string } = {},
-): Promise<T | null> {
-  const { cookie, referer } = request;
+function workdayJson<T>(url: string, request: WorkdayRequest): Promise<T | null> {
   const payload = request.body === undefined ? undefined : JSON.stringify(request.body);
+  return rememberedPage(`${url} ${payload ?? ''}`, () =>
+    sendWorkdayRequest<T>(url, payload, request),
+  );
+}
+
+async function sendWorkdayRequest<T>(
+  url: string,
+  payload: string | undefined,
+  { cookie: sessionCookie, referer }: WorkdayRequest,
+): Promise<T | null> {
+  const cookie = await sessionCookie();
   try {
     const response = await requestText(url, {
       ...(payload === undefined ? {} : { method: 'POST', body: payload }),
@@ -5924,7 +5952,7 @@ async function workdayJson<T>(
             }),
         'user-agent': 'Mozilla/5.0',
         ...(cookie ? { cookie } : {}),
-        ...(referer ? { referer } : {}),
+        referer,
       },
     });
     if (response.status < 200 || response.status >= 300) {
@@ -5999,10 +6027,16 @@ async function searchWorkdayCompanyJobs(
 
   const url = `https://${entry.workday.host}/wday/cxs/${entry.workday.tenant}/${entry.workday.site}/jobs`;
   const sessionUrl = `https://${entry.workday.host}/${entry.workday.site}`;
-  const session = await requestText(sessionUrl, {
-    headers: { accept: 'text/html', 'user-agent': 'Mozilla/5.0' },
-  }).catch(() => null);
-  const cookie = session ? cookieHeader(nodeSetCookieValues(session.headers)) : undefined;
+  let session: Promise<string | undefined> | undefined;
+  const cookie = () => {
+    session ??= requestText(sessionUrl, {
+      headers: { accept: 'text/html', 'user-agent': 'Mozilla/5.0' },
+    }).then(
+      (response) => cookieHeader(nodeSetCookieValues(response.headers)),
+      () => undefined,
+    );
+    return session;
+  };
   const pageCount = fullCompanyScan ? 4 : 2;
   const pageSize = 20;
   // Fetch page 1 of every variant in parallel; only fetch further pages when a
@@ -6205,10 +6239,12 @@ async function searchEightfoldCompanyJobs(
         url = `${eightfold.baseUrl}/api/apply/v2/jobs?${params.toString()}`;
       }
 
-      const data = await fetchJson<{
-        data?: { positions?: EightfoldJob[] };
-        positions?: EightfoldJob[];
-      }>(url, false);
+      const data = await rememberedPage(url, () =>
+        fetchJson<{
+          data?: { positions?: EightfoldJob[] };
+          positions?: EightfoldJob[];
+        }>(url, false),
+      );
       const pageJobs = data?.data?.positions ?? data?.positions ?? [];
       collected.push(...pageJobs);
       if (pageJobs.length < 10) break;
@@ -7379,6 +7415,7 @@ export const __testing = {
   clearSearchCache: () => {
     searchCache.clear();
     boardMemory.clear();
+    pageMemory.clear();
   },
   /** How many times the pool was scored since the last reset (performance guard). */
   scoringPasses: () => scoringPasses,
