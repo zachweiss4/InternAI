@@ -34,6 +34,7 @@ import {
   withSearchRun,
 } from '@/lib/search/source-runtime';
 import {
+  containsAnyNormalizedTerm,
   containsNormalizedTerm,
   correctRoleSpelling,
   escapeRegex,
@@ -1183,6 +1184,11 @@ function normalizeQuery(
  */
 function includesNormalizedTerm(haystack: string, term: string): boolean {
   return containsNormalizedTerm(matchHaystack(haystack), term);
+}
+
+/** includesNormalizedTerm for a list of terms: true when any of them appears. */
+function includesAnyNormalizedTerm(haystack: string, terms: readonly string[]): boolean {
+  return containsAnyNormalizedTerm(matchHaystack(haystack), terms);
 }
 
 /**
@@ -2953,7 +2959,7 @@ function profileSignalsFor(profile?: SearchProfile | null): ProfileSignal[] {
   const resumeHaystack = normalizeText(profile.resumeText ?? '');
   if (resumeHaystack) {
     for (const catalogItem of RESUME_SIGNAL_CATALOG) {
-      if (catalogItem.terms.some((term) => includesNormalizedTerm(resumeHaystack, term))) {
+      if (includesAnyNormalizedTerm(resumeHaystack, catalogItem.terms)) {
         addProfileSignal(
           signals,
           catalogItem.label,
@@ -3046,7 +3052,7 @@ function fitReasonsForResult(
 function containsRoleSignal(text: string, queryTerms: string[]): boolean {
   if (queryTerms.length === 0) return true;
   const normalized = normalizeText(text);
-  return queryTerms.some((term) => includesNormalizedTerm(normalized, term));
+  return includesAnyNormalizedTerm(normalized, queryTerms);
 }
 
 function queryVariants(query: string): string[] {
@@ -3165,15 +3171,13 @@ function hasFullTimeCareerSignal(result: Omit<InternshipSearchResult, 'matchScor
   const explicitInternship = hasExplicitInternshipListingSignal(result);
   const titleHasInternship = hasStrongInternshipSignal(title);
   const seniorSignal =
-    HARD_NON_INTERNSHIP_TERMS.some((term) => includesNormalizedTerm(title, term)) ||
-    (!titleHasInternship &&
-      SOFT_NON_INTERNSHIP_TITLE_TERMS.some((term) => includesNormalizedTerm(title, term)));
-  const fullTimeSignal = FULL_TIME_EXCLUSION_TERMS.some(
-    (term) => includesNormalizedTerm(title, term) || includesNormalizedTerm(applyUrl, term),
-  );
+    includesAnyNormalizedTerm(title, HARD_NON_INTERNSHIP_TERMS) ||
+    (!titleHasInternship && includesAnyNormalizedTerm(title, SOFT_NON_INTERNSHIP_TITLE_TERMS));
+  const fullTimeSignal =
+    includesAnyNormalizedTerm(title, FULL_TIME_EXCLUSION_TERMS) ||
+    includesAnyNormalizedTerm(applyUrl, FULL_TIME_EXCLUSION_TERMS);
   const descriptionFullTimeSignal =
-    !explicitInternship &&
-    FULL_TIME_EXCLUSION_TERMS.some((term) => includesNormalizedTerm(description, term));
+    !explicitInternship && includesAnyNormalizedTerm(description, FULL_TIME_EXCLUSION_TERMS);
 
   return seniorSignal || (!explicitInternship && fullTimeSignal) || descriptionFullTimeSignal;
 }
@@ -3241,26 +3245,28 @@ function isSocialJobUrl(url: URL): boolean {
   return false;
 }
 
+const SOCIAL_LISTING_TERMS = [
+  'apply',
+  'applications open',
+  'application open',
+  'now open',
+  'hiring',
+  'join our',
+  'opening',
+  'open role',
+  'position',
+  'job',
+  'opportunity',
+  'recruiting',
+  'we are looking',
+  'were looking',
+  'we re looking',
+];
+
 function hasSocialListingSignal(text: string): boolean {
   const normalized = normalizeText(text);
   if (!hasInternshipSignal(normalized)) return false;
-  return [
-    'apply',
-    'applications open',
-    'application open',
-    'now open',
-    'hiring',
-    'join our',
-    'opening',
-    'open role',
-    'position',
-    'job',
-    'opportunity',
-    'recruiting',
-    'we are looking',
-    'were looking',
-    'we re looking',
-  ].some((term) => includesNormalizedTerm(normalized, term));
+  return includesAnyNormalizedTerm(normalized, SOCIAL_LISTING_TERMS);
 }
 
 function isCompanyCareerResult(result: Omit<InternshipSearchResult, 'matchScore'>): boolean {
@@ -3377,10 +3383,7 @@ function scoreResult(
   if (result.modality === 'remote') score += 3;
   // Seniority is judged from the title only ("you will lead..." in a
   // description, or "Product Manager Intern", is not a senior role).
-  if (
-    !hasStrongInternshipSignal(title) &&
-    NON_INTERNSHIP_TERMS.some((term) => includesNormalizedTerm(title, term))
-  ) {
+  if (!hasStrongInternshipSignal(title) && includesAnyNormalizedTerm(title, NON_INTERNSHIP_TERMS)) {
     score -= 34;
   }
   if (!hasInternship) score -= 28;
@@ -3643,11 +3646,9 @@ function productManagementRelevance(
   broadTitle: boolean,
 ): 'title' | 'related' | null {
   const normalizedTitle = normalizeForMatch(title);
-  const hasExplicitTitle = PM_EXPLICIT_TERMS.some((term) =>
-    containsNormalizedTerm(normalizedTitle, term),
-  );
+  const hasExplicitTitle = containsAnyNormalizedTerm(normalizedTitle, PM_EXPLICIT_TERMS);
   if (hasExplicitTitle) return 'title';
-  if (PM_NEGATIVE_ROLES.some((term) => containsNormalizedTerm(normalizedTitle, term))) return null;
+  if (containsAnyNormalizedTerm(normalizedTitle, PM_NEGATIVE_ROLES)) return null;
   // "Product Intern", "Product Development Intern", "Product Analyst Intern",
   // "Intern - Product (Summer 2027)".  "Product" anywhere near "intern" is not
   // enough: "Software Engineer, Internship - Connectivity Platform and Product"
@@ -3662,10 +3663,9 @@ function productManagementRelevance(
   if (productIntern) return 'title';
   if (!broadTitle) return null;
   const text = normalizeForMatch(`${title} ${description}`);
-  const explicit = PM_EXPLICIT_TERMS.some((term) => containsNormalizedTerm(text, term));
+  const explicit = containsAnyNormalizedTerm(text, PM_EXPLICIT_TERMS);
   const context =
-    containsNormalizedTerm(text, 'product') &&
-    PM_CONTEXT_TERMS.some((term) => containsNormalizedTerm(text, term));
+    containsNormalizedTerm(text, 'product') && containsAnyNormalizedTerm(text, PM_CONTEXT_TERMS);
   return explicit || context ? 'related' : null;
 }
 
@@ -3692,8 +3692,8 @@ export function roleRelevanceForResult(
   if (intents.length === 0) {
     const terms = roleMatchTermsFor(query);
     if (terms.length === 0) return 'title';
-    if (terms.some((term) => containsNormalizedTerm(normalizedTitle, term))) return 'title';
-    if (broadTitle && terms.some((term) => containsNormalizedTerm(normalizedDescription, term))) {
+    if (containsAnyNormalizedTerm(normalizedTitle, terms)) return 'title';
+    if (broadTitle && containsAnyNormalizedTerm(normalizedDescription, terms)) {
       return 'related';
     }
     return null;
@@ -3707,13 +3707,10 @@ export function roleRelevanceForResult(
       if (relevance === 'related') related = true;
       continue;
     }
-    if (intent.matchTerms.some((term) => containsNormalizedTerm(normalizedTitle, term))) {
+    if (containsAnyNormalizedTerm(normalizedTitle, intent.matchTerms)) {
       return 'title';
     }
-    if (
-      broadTitle &&
-      intent.matchTerms.some((term) => containsNormalizedTerm(normalizedDescription, term))
-    ) {
+    if (broadTitle && containsAnyNormalizedTerm(normalizedDescription, intent.matchTerms)) {
       related = true;
     }
   }
