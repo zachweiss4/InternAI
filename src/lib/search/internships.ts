@@ -3610,18 +3610,13 @@ const BROAD_TITLE_TOKENS = new Set([
   'junior',
 ]);
 
-function isBroadTitle(title: string, company: string): boolean {
-  const companyTokens = new Set(normalizeForMatch(company).split(' '));
-  const tokens = normalizeForMatch(title)
+function isBroadTitle(normalizedTitle: string, company: string): boolean {
+  const specific = normalizedTitle
     .split(' ')
-    .filter(
-      (token) =>
-        token &&
-        !companyTokens.has(token) &&
-        !/^\d+$/.test(token) &&
-        !BROAD_TITLE_TOKENS.has(token),
-    );
-  return tokens.length === 0;
+    .filter((token) => token && !BROAD_TITLE_TOKENS.has(token) && !/^\d+$/.test(token));
+  if (specific.length === 0) return true;
+  const companyTokens = new Set(normalizeForMatch(company).split(' '));
+  return specific.every((token) => companyTokens.has(token));
 }
 
 const PM_NEGATIVE_ROLES = [
@@ -3661,12 +3656,36 @@ const PM_CONTEXT_TERMS = [
   'product discovery',
 ];
 
-function productManagementRelevance(
-  title: string,
-  description: string,
-  broadTitle: boolean,
-): 'title' | 'related' | null {
-  const normalizedTitle = normalizeForMatch(title);
+/** The parts of a listing that say what the job is, normalized when first needed. */
+class RoleText {
+  private broad: boolean | undefined;
+  private matchTitle: string | undefined;
+  private matchDescription: string | undefined;
+
+  constructor(
+    private readonly title: string,
+    private readonly company: string,
+    private readonly description: string,
+  ) {}
+
+  get normalizedTitle(): string {
+    this.matchTitle ??= normalizeForMatch(this.title);
+    return this.matchTitle;
+  }
+
+  get normalizedDescription(): string {
+    this.matchDescription ??= normalizeForMatch(this.description);
+    return this.matchDescription;
+  }
+
+  get broadTitle(): boolean {
+    this.broad ??= isBroadTitle(this.normalizedTitle, this.company);
+    return this.broad;
+  }
+}
+
+function productManagementRelevance(role: RoleText): 'title' | 'related' | null {
+  const { normalizedTitle } = role;
   const hasExplicitTitle = containsAnyNormalizedTerm(normalizedTitle, PM_EXPLICIT_TERMS);
   if (hasExplicitTitle) return 'title';
   if (containsAnyNormalizedTerm(normalizedTitle, PM_NEGATIVE_ROLES)) return null;
@@ -3682,8 +3701,8 @@ function productManagementRelevance(
       normalizedTitle,
     );
   if (productIntern) return 'title';
-  if (!broadTitle) return null;
-  const text = normalizeForMatch(`${title} ${description}`);
+  if (!role.broadTitle) return null;
+  const text = `${normalizedTitle} ${role.normalizedDescription}`;
   const explicit = containsAnyNormalizedTerm(text, PM_EXPLICIT_TERMS);
   const context =
     containsNormalizedTerm(text, 'product') && containsAnyNormalizedTerm(text, PM_CONTEXT_TERMS);
@@ -3703,18 +3722,21 @@ export function roleRelevanceForResult(
   result: Pick<InternshipSearchResult, 'title' | 'company'> & { description?: string },
   query: string,
 ): 'title' | 'related' | null {
+  return roleRelevance(
+    new RoleText(result.title ?? '', result.company ?? '', result.description ?? ''),
+    query,
+  );
+}
+
+function roleRelevance(role: RoleText, query: string): 'title' | 'related' | null {
   const intents = roleIntentsForQuery(query);
-  const title = result.title ?? '';
-  const description = result.description ?? '';
-  const broadTitle = isBroadTitle(title, result.company ?? '');
-  const normalizedTitle = normalizeForMatch(title);
-  const normalizedDescription = normalizeForMatch(description);
+  const { normalizedTitle } = role;
 
   if (intents.length === 0) {
     const terms = roleMatchTermsFor(query);
     if (terms.length === 0) return 'title';
     if (containsAnyNormalizedTerm(normalizedTitle, terms)) return 'title';
-    if (broadTitle && containsAnyNormalizedTerm(normalizedDescription, terms)) {
+    if (role.broadTitle && containsAnyNormalizedTerm(role.normalizedDescription, terms)) {
       return 'related';
     }
     return null;
@@ -3723,7 +3745,7 @@ export function roleRelevanceForResult(
   let related = false;
   for (const intent of intents) {
     if (intent.key === 'product management') {
-      const relevance = productManagementRelevance(title, description, broadTitle);
+      const relevance = productManagementRelevance(role);
       if (relevance === 'title') return 'title';
       if (relevance === 'related') related = true;
       continue;
@@ -3731,7 +3753,10 @@ export function roleRelevanceForResult(
     if (containsAnyNormalizedTerm(normalizedTitle, intent.matchTerms)) {
       return 'title';
     }
-    if (broadTitle && containsAnyNormalizedTerm(normalizedDescription, intent.matchTerms)) {
+    if (
+      role.broadTitle &&
+      containsAnyNormalizedTerm(role.normalizedDescription, intent.matchTerms)
+    ) {
       related = true;
     }
   }
@@ -6317,18 +6342,60 @@ function isCuratedSource(source: string): source is CuratedSource {
   return (CURATED_SOURCES as string[]).includes(source);
 }
 
-function termIsPastCycle(term: string, now: number): boolean {
+/** The season and year a list's term names ("Summer 2027"), or null. */
+const termCycle = memoizeString((term: string): { season: string; year: number } | null => {
   const match = normalizeText(term).match(/\b(summer|fall|spring|winter)\s+(20\d{2})\b/);
-  if (!match?.[1] || !match[2]) return false;
-  return isPastSeasonCycle(match[1], Number(match[2]), now);
+  return match?.[1] && match[2] ? { season: match[1], year: Number(match[2]) } : null;
+}, 1000);
+
+function termIsPastCycle(term: string, now: number): boolean {
+  const cycle = termCycle(term);
+  return cycle ? isPastSeasonCycle(cycle.season, cycle.year, now) : false;
+}
+
+/** A listing with the facts every search asks of it, worked out once per copy of the list. */
+interface PreparedListing {
+  listing: CuratedListing;
+  terms: string[];
+  location: string;
+  modality: InternshipSearchResult['modality'];
+  roleText: RoleText;
+  result: InternshipSearchResult | null;
+}
+
+const preparedLists = new WeakMap<CuratedListing[], PreparedListing[]>();
+
+function preparedListings(listings: CuratedListing[]): PreparedListing[] {
+  let prepared = preparedLists.get(listings);
+  if (!prepared) {
+    prepared = listings.map((listing) => {
+      const location = listing.locations.join('; ') || 'See posting';
+      return {
+        listing,
+        terms: listing.terms.filter((term) => term && term !== 'N/A'),
+        location,
+        modality: listing.modality ?? inferModality(`${listing.title} ${location}`),
+        roleText: new RoleText(listing.title, listing.company, listing.category ?? ''),
+        result: null,
+      };
+    });
+    preparedLists.set(listings, prepared);
+  }
+  return prepared;
+}
+
+function preparedResult(source: CuratedSource, prepared: PreparedListing): InternshipSearchResult {
+  // A date still in the future reads as unknown, so it is looked at again next time.
+  if (!prepared.result || (!prepared.result.postedAt && prepared.listing.datePosted)) {
+    prepared.result = curatedListingToResult(source, prepared);
+  }
+  return prepared.result;
 }
 
 function curatedListingToResult(
   source: CuratedSource,
-  listing: CuratedListing,
+  { listing, terms, location, modality }: PreparedListing,
 ): InternshipSearchResult {
-  const location = listing.locations.join('; ') || 'See posting';
-  const terms = listing.terms.filter((term) => term && term !== 'N/A');
   const details = [
     terms.length > 0 ? `${terms.join(', ')} internship` : 'Internship',
     listing.category,
@@ -6342,7 +6409,7 @@ function curatedListingToResult(
     description: `${details.join(' · ')}.`,
     applyUrl: listing.url,
     postedAt: normalizeUnixPostingDate(listing.datePosted),
-    modality: listing.modality ?? inferModality(`${listing.title} ${location}`),
+    modality,
     source,
     ...(terms.length > 0 ? { terms } : {}),
   };
@@ -6365,12 +6432,12 @@ async function searchCuratedListings(
     recordFailure('error', 'raw.githubusercontent.com');
     return [];
   }
-  const { listings } = load;
   const now = Date.now();
   const focused = isFocusedRoleSearch(query);
+  const policy = { location: options.location, includeNonUs: options.includeNonUs };
   const matches: InternshipSearchResult[] = [];
-  for (const listing of listings) {
-    const terms = listing.terms.filter((term) => term && term !== 'N/A');
+  for (const prepared of preparedListings(load.listings)) {
+    const { terms } = prepared;
     if (terms.length > 0 && terms.every((term) => termIsPastCycle(term, now))) continue;
     if (options.season) {
       const seasonal = terms.filter((term) => /\b(summer|fall|spring|winter)\b/i.test(term));
@@ -6381,31 +6448,21 @@ async function searchCuratedListings(
         continue;
       }
     }
-    const result = curatedListingToResult(source, listing);
-    if (
-      !matchesSearchLocationPolicy(
-        result.location,
-        { location: options.location, includeNonUs: options.includeNonUs },
-        result.modality,
-      )
-    ) {
-      continue;
-    }
+    if (!matchesSearchLocationPolicy(prepared.location, policy, prepared.modality)) continue;
+    if (focused && !roleRelevance(prepared.roleText, query)) continue;
+    const result = preparedResult(source, prepared);
     if (options.company && !matchesCompanyResult(result, options.company)) continue;
-    if (
-      focused &&
-      !roleRelevanceForResult(
-        { title: result.title, company: result.company, description: listing.category ?? '' },
-        query,
-      )
-    ) {
-      continue;
-    }
     matches.push(result);
   }
-  return matches
-    .sort((a, b) => postingDateTimestamp(b.postedAt) - postingDateTimestamp(a.postedAt))
-    .slice(0, CURATED_RESULT_CAP);
+  return newestFirst(matches).slice(0, CURATED_RESULT_CAP);
+}
+
+/** Sorted by posting date, reading each date once. */
+function newestFirst(results: InternshipSearchResult[]): InternshipSearchResult[] {
+  return results
+    .map((result) => ({ result, posted: postingDateTimestamp(result.postedAt) }))
+    .sort((a, b) => b.posted - a.posted)
+    .map(({ result }) => result);
 }
 
 // ---------------------------------------------------------------------------
