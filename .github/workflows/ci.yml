@@ -33,18 +33,33 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # Only a passed typecheck sets TYPECHECK_PASSED, which lets Build skip repeating the same check.
-      # Without this step Build does its own type check, as it does on Vercel.
+      # Runs in the background, next to the steps below. It gets its own copy of the source because
+      # `next build` deletes and rewrites .next/types, which this step reads.
       - name: Typecheck
+        id: typecheck
+        background: true
         run: |
+          git checkout-index --all --prefix="$RUNNER_TEMP/typecheck/"
+          ln -s "$PWD/node_modules" "$RUNNER_TEMP/typecheck/node_modules"
+          cd "$RUNNER_TEMP/typecheck"
           node --run typecheck
-          echo "TYPECHECK_PASSED=1" >> "$GITHUB_ENV"
+          touch "$RUNNER_TEMP/typecheck-passed"
 
       - name: Lint
         run: node --run lint
 
+      # Not next to Build: some tests have time limits that a busy machine could break.
       - name: Test
         run: node --run test
 
       - name: Build
+        env:
+          # Typecheck covers it, and the last step fails the job unless Typecheck passed.
+          SKIP_BUILD_TYPECHECK: '1'
         run: node --run build
+
+      - name: Wait for Typecheck
+        wait: typecheck
+
+      - name: Confirm Typecheck passed
+        run: test -f "$RUNNER_TEMP/typecheck-passed"

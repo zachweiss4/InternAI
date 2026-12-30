@@ -9,13 +9,13 @@ type RemotePatterns = NonNullable<NonNullable<NextConfig['images']>['remotePatte
 export const userRemotePatterns: RemotePatterns = [];
 
 /**
- * True only in a GitHub Actions job whose own Typecheck step has already passed (ci.yml sets
- * TYPECHECK_PASSED from that step). Everywhere else, Vercel included, `next build` is the check
- * that stops a type error from shipping, so it must keep running it.
+ * True only for the Build step in ci.yml, whose job fails unless its separate Typecheck step passes.
+ * Everywhere else, Vercel included, `next build` is the check that stops a type error from
+ * shipping, so it must keep running it.
  */
 const typecheckedInThisJob =
   process.env.GITHUB_ACTIONS === 'true' &&
-  process.env.TYPECHECK_PASSED === '1' &&
+  process.env.SKIP_BUILD_TYPECHECK === '1' &&
   !process.env.VERCEL;
 
 /** Package-level Next options (transpilePackages, experimental.optimizePackageImports, …). */
