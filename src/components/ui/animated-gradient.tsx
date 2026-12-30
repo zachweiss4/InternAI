@@ -204,7 +204,10 @@ export function AnimatedGradient({
     const container = containerRef.current;
     if (!canvas || !container || !isMounted) return;
 
-    try {
+    startTimeRef.current = performance.now();
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const createRenderer = () => {
       const gl = canvas.getContext('webgl2', {
         premultipliedAlpha: true,
         alpha: true,
@@ -212,7 +215,7 @@ export function AnimatedGradient({
       });
       if (!gl) {
         setHasWebGLError(true);
-        return;
+        return null;
       }
 
       const vertexShader = createShader(
@@ -229,7 +232,7 @@ export function AnimatedGradient({
         if (vertexShader) gl.deleteShader(vertexShader);
         if (fragmentShader) gl.deleteShader(fragmentShader);
         setHasWebGLError(true);
-        return;
+        return null;
       }
 
       const program = gl.createProgram();
@@ -237,7 +240,7 @@ export function AnimatedGradient({
         gl.deleteShader(vertexShader);
         gl.deleteShader(fragmentShader);
         setHasWebGLError(true);
-        return;
+        return null;
       }
       gl.attachShader(program, vertexShader);
       gl.attachShader(program, fragmentShader);
@@ -247,7 +250,7 @@ export function AnimatedGradient({
         gl.deleteShader(vertexShader);
         gl.deleteShader(fragmentShader);
         setHasWebGLError(true);
-        return;
+        return null;
       }
       // biome-ignore lint/correctness/useHookAtTopLevel: WebGL's useProgram is not a React hook.
       gl.useProgram(program);
@@ -258,7 +261,7 @@ export function AnimatedGradient({
         gl.deleteShader(vertexShader);
         gl.deleteShader(fragmentShader);
         setHasWebGLError(true);
-        return;
+        return null;
       }
       gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
       gl.bufferData(
@@ -287,7 +290,6 @@ export function AnimatedGradient({
         u_swirl: gl.getUniformLocation(program, 'u_swirl'),
         u_swirlIterations: gl.getUniformLocation(program, 'u_swirlIterations'),
       };
-      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
 
       const resize = () => {
@@ -321,26 +323,50 @@ export function AnimatedGradient({
         gl.uniform1f(uniforms.u_swirl, params.swirl / 100);
         gl.uniform1f(uniforms.u_swirlIterations, params.swirl === 0 ? 0 : params.swirlIterations);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
-        if (!reducedMotion) frameIdRef.current = requestAnimationFrame(draw);
       };
 
-      resize();
-      const resizeObserver = new ResizeObserver(resize);
-      resizeObserver.observe(container);
-      startTimeRef.current = performance.now();
-      frameIdRef.current = requestAnimationFrame(draw);
-
-      return () => {
-        if (frameIdRef.current !== undefined) cancelAnimationFrame(frameIdRef.current);
-        resizeObserver.disconnect();
+      const dispose = () => {
         gl.deleteProgram(program);
         gl.deleteShader(vertexShader);
         gl.deleteShader(fragmentShader);
         gl.deleteBuffer(positionBuffer);
       };
-    } catch {
-      setHasWebGLError(true);
-    }
+
+      return { resize, draw, dispose };
+    };
+
+    // undefined: not needed yet. null: WebGL2 is unavailable here.
+    let renderer: ReturnType<typeof createRenderer> | undefined;
+    const stop = () => {
+      if (frameIdRef.current !== undefined) cancelAnimationFrame(frameIdRef.current);
+    };
+    const tick = (time: number) => {
+      renderer?.draw(time);
+      if (!reducedMotion) frameIdRef.current = requestAnimationFrame(tick);
+    };
+
+    // The theme that does not use this gradient hides it with `display: none`, which
+    // reports a size of 0: the shader is then neither compiled nor drawn.
+    const resizeObserver = new ResizeObserver(() => {
+      stop();
+      if (container.clientWidth === 0 || container.clientHeight === 0) return;
+      try {
+        if (renderer === undefined) renderer = createRenderer();
+        if (!renderer) return;
+        renderer.resize();
+        // Draw before this frame is painted: resizing has just cleared the canvas.
+        tick(performance.now());
+      } catch {
+        setHasWebGLError(true);
+      }
+    });
+    resizeObserver.observe(container);
+
+    return () => {
+      stop();
+      resizeObserver.disconnect();
+      renderer?.dispose();
+    };
   }, [hasWebGLError, isMounted, params]);
 
   if (hasWebGLError) {

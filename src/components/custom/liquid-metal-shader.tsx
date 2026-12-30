@@ -130,88 +130,121 @@ function createShader(gl: WebGLRenderingContext, type: number, source: string) {
   return shader;
 }
 
+/** Compiles the shader on `canvas`; null when WebGL is unavailable. */
+function createRenderer(canvas: HTMLCanvasElement) {
+  const gl = canvas.getContext('webgl', {
+    antialias: false,
+    alpha: false,
+    powerPreference: 'high-performance',
+  });
+  if (!gl) return null;
+
+  const vertex = createShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER);
+  const fragment = createShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER);
+  if (!vertex || !fragment) return null;
+
+  const program = gl.createProgram();
+  if (!program) return null;
+  gl.attachShader(program, vertex);
+  gl.attachShader(program, fragment);
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return null;
+
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(
+    gl.ARRAY_BUFFER,
+    new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]),
+    gl.STATIC_DRAW,
+  );
+
+  // biome-ignore lint/correctness/useHookAtTopLevel: WebGL's useProgram is not a React hook.
+  gl.useProgram(program);
+  const position = gl.getAttribLocation(program, 'a_position');
+  gl.enableVertexAttribArray(position);
+  gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+
+  const resolutionUniform = gl.getUniformLocation(program, 'u_resolution');
+  const pointerUniform = gl.getUniformLocation(program, 'u_pointer');
+  const timeUniform = gl.getUniformLocation(program, 'u_time');
+  const scrollUniform = gl.getUniformLocation(program, 'u_scroll');
+
+  return {
+    resize(width: number, height: number) {
+      if (canvas.width === width && canvas.height === height) return;
+      canvas.width = width;
+      canvas.height = height;
+      gl.viewport(0, 0, width, height);
+    },
+    draw(seconds: number, pointer: { x: number; y: number }) {
+      gl.uniform2f(resolutionUniform, canvas.width, canvas.height);
+      gl.uniform2f(pointerUniform, pointer.x, pointer.y);
+      gl.uniform1f(timeUniform, seconds);
+      gl.uniform1f(scrollUniform, window.scrollY);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    },
+    dispose() {
+      gl.deleteBuffer(buffer);
+      gl.deleteProgram(program);
+      gl.deleteShader(vertex);
+      gl.deleteShader(fragment);
+    },
+  };
+}
+
 export function LiquidMetalShader({ className }: LiquidMetalShaderProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const gl = canvas.getContext('webgl', {
-      antialias: false,
-      alpha: false,
-      powerPreference: 'high-performance',
-    });
-    if (!gl) return;
 
-    const vertex = createShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER);
-    const fragment = createShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER);
-    if (!vertex || !fragment) return;
-
-    const program = gl.createProgram();
-    if (!program) return;
-    gl.attachShader(program, vertex);
-    gl.attachShader(program, fragment);
-    gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return;
-
-    const buffer = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferData(
-      gl.ARRAY_BUFFER,
-      new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]),
-      gl.STATIC_DRAW,
-    );
-
-    // biome-ignore lint/correctness/useHookAtTopLevel: WebGL's useProgram is not a React hook.
-    gl.useProgram(program);
-    const position = gl.getAttribLocation(program, 'a_position');
-    gl.enableVertexAttribArray(position);
-    gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
-
-    const resolutionUniform = gl.getUniformLocation(program, 'u_resolution');
-    const pointerUniform = gl.getUniformLocation(program, 'u_pointer');
-    const timeUniform = gl.getUniformLocation(program, 'u_time');
-    const scrollUniform = gl.getUniformLocation(program, 'u_scroll');
+    // undefined: not needed yet. null: WebGL is unavailable here.
+    let renderer: ReturnType<typeof createRenderer> | undefined;
     const pointer = { x: 0.68, y: 0.32 };
     const startedAt = performance.now();
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let width = 0;
+    let height = 0;
     let frame = 0;
 
     const updatePointer = (event: PointerEvent) => {
+      if (width === 0) return;
       const bounds = canvas.getBoundingClientRect();
       pointer.x = (event.clientX - bounds.left) / Math.max(bounds.width, 1);
       pointer.y = (event.clientY - bounds.top) / Math.max(bounds.height, 1);
     };
 
     const draw = (now: number) => {
-      const bounds = canvas.getBoundingClientRect();
+      if (!renderer) return;
       const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
-      const width = Math.max(1, Math.round(bounds.width * pixelRatio));
-      const height = Math.max(1, Math.round(bounds.height * pixelRatio));
-      if (canvas.width !== width || canvas.height !== height) {
-        canvas.width = width;
-        canvas.height = height;
-        gl.viewport(0, 0, width, height);
-      }
-
-      gl.uniform2f(resolutionUniform, width, height);
-      gl.uniform2f(pointerUniform, pointer.x, pointer.y);
-      gl.uniform1f(timeUniform, (now - startedAt) / 1000);
-      gl.uniform1f(scrollUniform, window.scrollY);
-      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      renderer.resize(
+        Math.max(1, Math.round(width * pixelRatio)),
+        Math.max(1, Math.round(height * pixelRatio)),
+      );
+      renderer.draw((now - startedAt) / 1000, pointer);
       if (!reduceMotion) frame = requestAnimationFrame(draw);
     };
 
+    // The theme that does not use this shader hides it with `display: none`, which
+    // reports a size of 0: the shader is then neither compiled nor drawn.
+    const resizeObserver = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      ({ width, height } = canvas.getBoundingClientRect());
+      if (width === 0 || height === 0) return;
+      if (renderer === undefined) renderer = createRenderer(canvas);
+      // Draw before this frame is painted: resizing clears the canvas.
+      draw(performance.now());
+    });
+
     window.addEventListener('pointermove', updatePointer, { passive: true });
-    frame = requestAnimationFrame(draw);
+    resizeObserver.observe(canvas);
 
     return () => {
       cancelAnimationFrame(frame);
+      resizeObserver.disconnect();
       window.removeEventListener('pointermove', updatePointer);
-      gl.deleteBuffer(buffer);
-      gl.deleteProgram(program);
-      gl.deleteShader(vertex);
-      gl.deleteShader(fragment);
+      renderer?.dispose();
     };
   }, []);
 
