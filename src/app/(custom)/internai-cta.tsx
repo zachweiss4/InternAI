@@ -2,23 +2,15 @@
 
 // @:user-owned
 
-import { motion, useReducedMotion } from 'framer-motion';
 import { ArrowRight, BellRing, Search, Sparkles } from 'lucide-react';
 import Link from 'next/link';
+import { Reveal } from '@/components/custom/reveal';
 import { Button } from '@/components/ui/button';
 
 export function InternAICTA() {
-  const reduceMotion = useReducedMotion();
-
   return (
     <section id="cta" className="px-gutter pb-[clamp(4.5rem,9vw,8rem)] pt-section">
-      <motion.div
-        initial={reduceMotion ? false : { opacity: 0, y: 30 }}
-        whileInView={{ opacity: 1, y: 0 }}
-        viewport={{ once: true, amount: 0.25 }}
-        transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
-        className="editorial-page"
-      >
+      <Reveal from="translateY(30px)" amount={0.25} duration={0.7} className="editorial-page">
         <div className="internai-cta-panel relative overflow-hidden rounded-[20px] border border-[var(--editorial-line)] bg-[var(--editorial-ink)] px-6 py-10 text-[var(--editorial-paper)] shadow-[var(--editorial-shadow)] sm:px-10 sm:py-14 lg:px-14">
           <div
             aria-hidden="true"
@@ -98,7 +90,7 @@ export function InternAICTA() {
             </div>
           </div>
         </div>
-      </motion.div>
+      </Reveal>
     </section>
   );
 }

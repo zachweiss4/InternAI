@@ -2,7 +2,6 @@
 
 // @:user-owned
 
-import { motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowRight,
   BellRing,
@@ -17,6 +16,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
+import { revealStyle } from '@/lib/reveal-style';
 
 const SAMPLE_MATCHES = [
   {
@@ -47,15 +47,9 @@ const SAMPLE_MATCHES = [
 
 const SOURCE_LABELS = ['Company career pages', 'ATS feeds', 'Job APIs', 'Public social web'];
 
+const reveal = (delay: number) => revealStyle({ from: 'translateY(22px)', duration: 0.65, delay });
+
 export function InternAIHero() {
-  const reduceMotion = useReducedMotion();
-
-  const reveal = (delay = 0) => ({
-    initial: reduceMotion ? false : { opacity: 0, y: 22 },
-    animate: { opacity: 1, y: 0 },
-    transition: { duration: 0.65, delay, ease: [0.16, 1, 0.3, 1] as const },
-  });
-
   return (
     <section className="internai-hero relative px-gutter pb-section-lg pt-[clamp(3.5rem,8vw,7rem)]">
       <div className="internai-orb internai-orb-one" aria-hidden="true" />
@@ -64,27 +58,30 @@ export function InternAIHero() {
       <div className="editorial-page relative">
         <div className="grid gap-12 xl:grid-cols-[minmax(0,1.12fr)_minmax(30rem,0.88fr)] xl:items-center xl:gap-14">
           <div className="min-w-0">
-            <motion.div {...reveal(0)} className="internai-status-pill mb-7">
+            <div style={reveal(0)} className="internai-reveal internai-status-pill mb-7">
               <span className="internai-status-dot" aria-hidden="true" />
               Search network online
               <span aria-hidden="true" className="h-3 w-px bg-current opacity-20" />
               Built for the next application cycle
-            </motion.div>
+            </div>
 
-            <motion.h1
-              {...reveal(0.08)}
-              className="editorial-serif max-w-4xl text-[clamp(3.5rem,6.2vw,6.1rem)] leading-[0.88]"
+            <h1
+              style={reveal(0.08)}
+              className="internai-reveal editorial-serif max-w-4xl text-[clamp(3.5rem,6.2vw,6.1rem)] leading-[0.88]"
             >
               Your internship search,{' '}
               <span className="editorial-mark relative">finally intelligent.</span>
-            </motion.h1>
+            </h1>
 
-            <motion.p {...reveal(0.16)} className="editorial-copy mt-7 max-w-2xl text-balance">
+            <p
+              style={reveal(0.16)}
+              className="internai-reveal editorial-copy mt-7 max-w-2xl text-balance"
+            >
               InternAI searches the places students miss, ranks every role around what matters to
               you, and keeps the entire application journey in one calm workspace.
-            </motion.p>
+            </p>
 
-            <motion.div {...reveal(0.24)} className="internai-command mt-8">
+            <div style={reveal(0.24)} className="internai-reveal internai-command mt-8">
               <div className="flex min-w-0 flex-1 items-center gap-3">
                 <Search aria-hidden="true" className="h-5 w-5 shrink-0" />
                 <span className="truncate text-sm sm:text-base">
@@ -101,9 +98,12 @@ export function InternAIHero() {
                   <ArrowRight aria-hidden="true" />
                 </Link>
               </Button>
-            </motion.div>
+            </div>
 
-            <motion.div {...reveal(0.32)} className="mt-5 flex flex-wrap items-center gap-3">
+            <div
+              style={reveal(0.32)}
+              className="internai-reveal mt-5 flex flex-wrap items-center gap-3"
+            >
               <Button
                 asChild
                 variant="outline"
@@ -122,11 +122,11 @@ export function InternAIHero() {
                 See how matching works
                 <ArrowRight aria-hidden="true" className="h-4 w-4" />
               </Link>
-            </motion.div>
+            </div>
 
-            <motion.div
-              {...reveal(0.4)}
-              className="mt-9 border-t border-[var(--editorial-line)] pt-5"
+            <div
+              style={reveal(0.4)}
+              className="internai-reveal mt-9 border-t border-[var(--editorial-line)] pt-5"
             >
               <p className="text-xs font-bold uppercase tracking-[0.12em] text-[var(--editorial-muted)]">
                 One search across
@@ -145,15 +145,17 @@ export function InternAIHero() {
                   </span>
                 ))}
               </div>
-            </motion.div>
+            </div>
           </div>
 
-          <motion.aside
-            initial={reduceMotion ? false : { opacity: 0, x: 28, rotate: 0.6 }}
-            animate={{ opacity: 1, x: 0, rotate: 0 }}
-            transition={{ duration: 0.8, delay: 0.16, ease: [0.16, 1, 0.3, 1] }}
+          <aside
+            style={revealStyle({
+              from: 'translateX(28px) rotate(0.6deg)',
+              duration: 0.8,
+              delay: 0.16,
+            })}
             aria-label="Illustration of the InternAI match workspace"
-            className="relative"
+            className="internai-reveal relative"
           >
             <div className="internai-radar-ring" aria-hidden="true" />
             <div className="internai-product-window relative overflow-hidden">
@@ -210,12 +212,15 @@ export function InternAIHero() {
 
                 <ul className="grid gap-3">
                   {SAMPLE_MATCHES.map((match, index) => (
-                    <motion.li
+                    <li
                       key={match.title}
-                      initial={reduceMotion ? false : { opacity: 0, y: 14 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ duration: 0.45, delay: 0.42 + index * 0.1 }}
-                      className="internai-match-row"
+                      style={revealStyle({
+                        from: 'translateY(14px)',
+                        duration: 0.45,
+                        delay: 0.42 + index * 0.1,
+                        ease: 'ease-out',
+                      })}
+                      className="internai-reveal internai-match-row"
                     >
                       <div className="flex min-w-0 items-start gap-3">
                         <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] bg-[var(--editorial-sage)] text-[var(--editorial-moss-deep)]">
@@ -239,7 +244,7 @@ export function InternAIHero() {
                         </div>
                       </div>
                       <div className="internai-score">{match.score}</div>
-                    </motion.li>
+                    </li>
                   ))}
                 </ul>
 
@@ -258,16 +263,14 @@ export function InternAIHero() {
               </div>
             </div>
 
-            <motion.div
+            <div
               aria-hidden="true"
-              animate={reduceMotion ? undefined : { y: [0, -8, 0] }}
-              transition={{ duration: 4, repeat: Number.POSITIVE_INFINITY, ease: 'easeInOut' }}
-              className="absolute -bottom-5 -left-5 hidden rounded-[10px] border border-[var(--editorial-line)] bg-[var(--editorial-coral)] px-4 py-3 text-sm font-bold text-[#30231f] shadow-[var(--editorial-shadow)] sm:block"
+              className="internai-float absolute -bottom-5 -left-5 hidden rounded-[10px] border border-[var(--editorial-line)] bg-[var(--editorial-coral)] px-4 py-3 text-sm font-bold text-[#30231f] shadow-[var(--editorial-shadow)] sm:block"
             >
               <MapPin aria-hidden="true" className="mr-2 inline h-4 w-4" />
               Miami or remote
-            </motion.div>
-          </motion.aside>
+            </div>
+          </aside>
         </div>
       </div>
     </section>
