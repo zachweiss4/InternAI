@@ -5,6 +5,7 @@ import {
   WebGLErrorBoundary,
   WebGLFallback,
 } from '@/components/ui/animated-gradient-utils/webgl-error-boundary';
+import { startShaderLoop } from '@/lib/shader-loop';
 import { cn } from '@/lib/utils';
 
 type PatternShape = 'Checks' | 'Stripes' | 'Edge';
@@ -165,7 +166,6 @@ export function AnimatedGradient({
 }: AnimatedGradientProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const frameIdRef = useRef<number | undefined>(undefined);
   const startTimeRef = useRef(0);
   const [isMounted, setIsMounted] = useState(false);
   const [hasWebGLError, setHasWebGLError] = useState(false);
@@ -349,25 +349,20 @@ export function AnimatedGradient({
 
     // undefined: not needed yet. null: WebGL2 is unavailable here.
     let renderer: ReturnType<typeof createRenderer> | undefined;
-    const stop = () => {
-      if (frameIdRef.current !== undefined) cancelAnimationFrame(frameIdRef.current);
-    };
-    const tick = (time: number) => {
-      renderer?.draw(time);
-      if (!reducedMotion) frameIdRef.current = requestAnimationFrame(tick);
-    };
+    let loop: ReturnType<typeof startShaderLoop> | undefined;
 
     // The theme that does not use this gradient hides it with `display: none`, which
     // reports a size of 0: the shader is then neither compiled nor drawn.
     const resizeObserver = new ResizeObserver(() => {
-      stop();
+      loop?.stop();
       if (container.clientWidth === 0 || container.clientHeight === 0) return;
       try {
         if (renderer === undefined) renderer = createRenderer();
         if (!renderer) return;
         renderer.resize();
-        // Draw before this frame is painted: resizing has just cleared the canvas.
-        tick(performance.now());
+        // Both draw before this frame is painted: resizing has just cleared the canvas.
+        if (reducedMotion) renderer.draw(performance.now());
+        else loop = startShaderLoop(renderer.draw);
       } catch {
         setHasWebGLError(true);
       }
@@ -375,7 +370,7 @@ export function AnimatedGradient({
     resizeObserver.observe(container);
 
     return () => {
-      stop();
+      loop?.stop();
       resizeObserver.disconnect();
       renderer?.dispose();
     };

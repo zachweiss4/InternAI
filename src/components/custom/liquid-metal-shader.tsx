@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
+import { startShaderLoop } from '@/lib/shader-loop';
 
 interface LiquidMetalShaderProps {
   className?: string;
@@ -206,13 +207,14 @@ export function LiquidMetalShader({ className }: LiquidMetalShaderProps) {
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     let width = 0;
     let height = 0;
-    let frame = 0;
+    let loop: ReturnType<typeof startShaderLoop> | undefined;
 
     const updatePointer = (event: PointerEvent) => {
       if (width === 0) return;
       const bounds = canvas.getBoundingClientRect();
       pointer.x = (event.clientX - bounds.left) / Math.max(bounds.width, 1);
       pointer.y = (event.clientY - bounds.top) / Math.max(bounds.height, 1);
+      loop?.soon();
     };
 
     const draw = (now: number) => {
@@ -223,25 +225,26 @@ export function LiquidMetalShader({ className }: LiquidMetalShaderProps) {
         Math.max(1, Math.round(height * pixelRatio)),
       );
       renderer.draw((now - startedAt) / 1000, pointer);
-      if (!reduceMotion) frame = requestAnimationFrame(draw);
     };
 
     // The theme that does not use this shader hides it with `display: none`, which
     // reports a size of 0: the shader is then neither compiled nor drawn.
     const resizeObserver = new ResizeObserver(() => {
-      cancelAnimationFrame(frame);
+      loop?.stop();
       ({ width, height } = canvas.getBoundingClientRect());
       if (width === 0 || height === 0) return;
       if (renderer === undefined) renderer = createRenderer(canvas);
-      // Draw before this frame is painted: resizing clears the canvas.
-      draw(performance.now());
+      if (!renderer) return;
+      // Both draw before this frame is painted: resizing clears the canvas.
+      if (reduceMotion) draw(performance.now());
+      else loop = startShaderLoop(draw);
     });
 
     window.addEventListener('pointermove', updatePointer, { passive: true });
     resizeObserver.observe(canvas);
 
     return () => {
-      cancelAnimationFrame(frame);
+      loop?.stop();
       resizeObserver.disconnect();
       window.removeEventListener('pointermove', updatePointer);
       renderer?.dispose();
