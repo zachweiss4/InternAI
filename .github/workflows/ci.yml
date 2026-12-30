@@ -19,19 +19,37 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          version: 11.0.7
-
       - name: Setup Node
         uses: actions/setup-node@v6
         with:
           node-version: 22
-          cache: pnpm
+          package-manager-cache: false
+
+      # node_modules exactly as `pnpm install --frozen-lockfile` left it for these same files,
+      # generated Prisma client included. If any of them changes, pnpm installs from scratch below.
+      - name: Restore installed packages
+        id: packages
+        uses: actions/cache/restore@v6
+        with:
+          path: node_modules
+          key: node_modules-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'prisma.config.ts', 'prisma/schema/**') }}
+
+      - name: Setup pnpm
+        if: steps.packages.outputs.cache-hit != 'true'
+        uses: pnpm/action-setup@v6
+        with:
+          version: 11.0.7
 
       - name: Install dependencies
+        if: steps.packages.outputs.cache-hit != 'true'
         run: pnpm install --frozen-lockfile
+
+      - name: Save installed packages
+        if: steps.packages.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: node_modules
+          key: ${{ steps.packages.outputs.cache-primary-key }}
 
       # Pull requests start from an earlier build's cache. Pushes to main don't, so every merge is
       # also built from scratch, and that run saves a fresh cache for the next pull requests.
