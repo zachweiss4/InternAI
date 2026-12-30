@@ -5,7 +5,7 @@ import { loadCoawpListings } from '@/lib/search/coawp-listings';
 import { COMPANY_DIRECTORY, type CompanyDirectoryEntry } from '@/lib/search/company-directory';
 import type { CuratedListing, CuratedLoad } from '@/lib/search/curated-list';
 import { canonicalPostingUrl, postingIdentifierQuery } from '@/lib/search/posting-url';
-import { createTtlCache } from '@/lib/search/result-cache';
+import { createTtlCache, type TtlCache } from '@/lib/search/result-cache';
 import {
   normalizePostingDate,
   normalizeUnixPostingDate,
@@ -4692,66 +4692,105 @@ async function searchAdzuna(
   }));
 }
 
-async function searchGreenhouseBoard(
+/**
+ * A provider's answer is kept in memory for as long as a repeated search is, so
+ * the next search on this instance does not download, parse and map it again.
+ * Failures are never kept.  A remembered answer still counts as a lookup.
+ */
+const PROVIDER_MEMORY_TTL_MS = 30 * 60_000;
+
+async function remembered<T>(
+  cache: TtlCache<T>,
+  key: string,
+  load: () => Promise<T | null>,
+): Promise<T | null> {
+  const known = cache.get(key);
+  if (known) {
+    markSourceUsed();
+    return known.value;
+  }
+  const value = await load();
+  if (value !== null) cache.set(key, value);
+  return value;
+}
+
+const boardMemory = createTtlCache<InternshipSearchResult[]>({
+  ttlMs: PROVIDER_MEMORY_TTL_MS,
+  maxEntries: 100,
+});
+
+async function searchBoard<T>(
+  url: string,
+  toResults: (data: T) => InternshipSearchResult[],
+  cacheDaily = true,
+): Promise<InternshipSearchResult[]> {
+  const results = await remembered(boardMemory, url, async () => {
+    const data = await fetchJson<T>(url, cacheDaily);
+    return data ? toResults(data) : null;
+  });
+  return results ?? [];
+}
+
+function searchGreenhouseBoard(
   board: string,
   companyName: string,
 ): Promise<InternshipSearchResult[]> {
-  const data = await fetchJson<{ jobs?: GreenhouseJob[] }>(
+  return searchBoard<{ jobs?: GreenhouseJob[] }>(
     `https://boards-api.greenhouse.io/v1/boards/${board}/jobs?content=false`,
+    (data) =>
+      (data.jobs ?? []).map((job) => ({
+        id: stableId('Greenhouse', job.id, job.title, board),
+        title: job.title,
+        company: companyName,
+        location: job.location?.name ?? 'Unknown',
+        description: stripHtml(job.departments?.map((department) => department.name).join(', ')),
+        applyUrl: job.absolute_url ?? `https://boards.greenhouse.io/${board}`,
+        postedAt: normalizePostingDate(job.first_published),
+        modality: inferModality(`${job.title} ${job.location?.name ?? ''}`, job.content ?? ''),
+        source: 'Greenhouse',
+      })),
   );
-  return (data?.jobs ?? []).map((job) => ({
-    id: stableId('Greenhouse', job.id, job.title, board),
-    title: job.title,
-    company: companyName,
-    location: job.location?.name ?? 'Unknown',
-    description: stripHtml(job.departments?.map((department) => department.name).join(', ')),
-    applyUrl: job.absolute_url ?? `https://boards.greenhouse.io/${board}`,
-    postedAt: normalizePostingDate(job.first_published),
-    modality: inferModality(`${job.title} ${job.location?.name ?? ''}`, job.content ?? ''),
-    source: 'Greenhouse',
-  }));
 }
 
-async function searchLeverBoard(
-  company: string,
-  companyName: string,
-): Promise<InternshipSearchResult[]> {
-  const data = await fetchJson<LeverJob[]>(`https://api.lever.co/v0/postings/${company}?mode=json`);
-  return (data ?? []).map((job) => ({
-    id: stableId('Lever', job.id ?? job.hostedUrl ?? job.text ?? '', job.text ?? '', company),
-    title: job.text ?? 'Internship',
-    company: companyName,
-    location: job.categories?.location ?? 'Unknown',
-    description: stripHtml(job.descriptionPlain),
-    applyUrl: job.hostedUrl ?? `https://jobs.lever.co/${company}`,
-    postedAt: normalizeUnixPostingDate(job.createdAt),
-    modality: inferModality(
-      `${job.text ?? ''} ${job.categories?.location ?? ''}`,
-      job.descriptionPlain ?? '',
-    ),
-    source: 'Lever',
-  }));
+function searchLeverBoard(company: string, companyName: string): Promise<InternshipSearchResult[]> {
+  return searchBoard<LeverJob[]>(`https://api.lever.co/v0/postings/${company}?mode=json`, (data) =>
+    data.map((job) => ({
+      id: stableId('Lever', job.id ?? job.hostedUrl ?? job.text ?? '', job.text ?? '', company),
+      title: job.text ?? 'Internship',
+      company: companyName,
+      location: job.categories?.location ?? 'Unknown',
+      description: stripHtml(job.descriptionPlain),
+      applyUrl: job.hostedUrl ?? `https://jobs.lever.co/${company}`,
+      postedAt: normalizeUnixPostingDate(job.createdAt),
+      modality: inferModality(
+        `${job.text ?? ''} ${job.categories?.location ?? ''}`,
+        job.descriptionPlain ?? '',
+      ),
+      source: 'Lever',
+    })),
+  );
 }
 
-async function searchAshbyBoard(
-  company: string,
-  companyName: string,
-): Promise<InternshipSearchResult[]> {
-  const data = await fetchJson<{ jobs?: AshbyJob[] }>(
+function searchAshbyBoard(company: string, companyName: string): Promise<InternshipSearchResult[]> {
+  return searchBoard<{ jobs?: AshbyJob[] }>(
     `https://api.ashbyhq.com/posting-api/job-board/${company}`,
+    (data) =>
+      (data.jobs ?? []).map((job) => ({
+        id: stableId('Ashby', job.id ?? job.jobUrl ?? job.title ?? '', job.title ?? '', company),
+        title: job.title ?? 'Internship',
+        company: companyName,
+        location: job.location ?? 'Unknown',
+        description: stripHtml(job.descriptionPlain),
+        applyUrl: job.jobUrl ?? `https://jobs.ashbyhq.com/${company}`,
+        postedAt: normalizePostingDate(job.publishedAt),
+        modality: inferModality(
+          `${job.title ?? ''} ${job.location ?? ''}`,
+          job.descriptionPlain ?? '',
+        ),
+        source: 'Ashby',
+      })),
     false,
   );
-  return (data?.jobs ?? []).map((job) => ({
-    id: stableId('Ashby', job.id ?? job.jobUrl ?? job.title ?? '', job.title ?? '', company),
-    title: job.title ?? 'Internship',
-    company: companyName,
-    location: job.location ?? 'Unknown',
-    description: stripHtml(job.descriptionPlain),
-    applyUrl: job.jobUrl ?? `https://jobs.ashbyhq.com/${company}`,
-    postedAt: normalizePostingDate(job.publishedAt),
-    modality: inferModality(`${job.title ?? ''} ${job.location ?? ''}`, job.descriptionPlain ?? ''),
-    source: 'Ashby',
-  }));
 }
 
 function isTemporarilyDisabledApplyUrl(url: string): boolean {
@@ -7337,7 +7376,10 @@ export async function searchInternshipsDetailed(
 
 /** Exposed for regression tests. */
 export const __testing = {
-  clearSearchCache: () => searchCache.clear(),
+  clearSearchCache: () => {
+    searchCache.clear();
+    boardMemory.clear();
+  },
   /** How many times the pool was scored since the last reset (performance guard). */
   scoringPasses: () => scoringPasses,
   /** How many listings were run through the location and employer filters since the last reset. */
