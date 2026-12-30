@@ -5,7 +5,7 @@ import {
   WebGLErrorBoundary,
   WebGLFallback,
 } from '@/components/ui/animated-gradient-utils/webgl-error-boundary';
-import { startShaderLoop } from '@/lib/shader-loop';
+import { startFrameLoop } from '@/lib/frame-loop';
 import { cn } from '@/lib/utils';
 
 type PatternShape = 'Checks' | 'Stripes' | 'Edge';
@@ -349,7 +349,7 @@ export function AnimatedGradient({
 
     // undefined: not needed yet. null: WebGL2 is unavailable here.
     let renderer: ReturnType<typeof createRenderer> | undefined;
-    let loop: ReturnType<typeof startShaderLoop> | undefined;
+    let loop: ReturnType<typeof startFrameLoop> | undefined;
 
     // The theme that does not use this gradient hides it with `display: none`, which
     // reports a size of 0: the shader is then neither compiled nor drawn.
@@ -362,7 +362,7 @@ export function AnimatedGradient({
         renderer.resize();
         // Both draw before this frame is painted: resizing has just cleared the canvas.
         if (reducedMotion) renderer.draw(performance.now());
-        else loop = startShaderLoop(renderer.draw);
+        else loop = startFrameLoop(renderer.draw);
       } catch {
         setHasWebGLError(true);
       }

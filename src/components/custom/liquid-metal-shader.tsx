@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import { startShaderLoop } from '@/lib/shader-loop';
+import { startFrameLoop } from '@/lib/frame-loop';
 
 interface LiquidMetalShaderProps {
   className?: string;
@@ -207,7 +207,7 @@ export function LiquidMetalShader({ className }: LiquidMetalShaderProps) {
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     let width = 0;
     let height = 0;
-    let loop: ReturnType<typeof startShaderLoop> | undefined;
+    let loop: ReturnType<typeof startFrameLoop> | undefined;
 
     const updatePointer = (event: PointerEvent) => {
       if (width === 0) return;
@@ -237,7 +237,7 @@ export function LiquidMetalShader({ className }: LiquidMetalShaderProps) {
       if (!renderer) return;
       // Both draw before this frame is painted: resizing clears the canvas.
       if (reduceMotion) draw(performance.now());
-      else loop = startShaderLoop(draw);
+      else loop = startFrameLoop(draw);
     });
 
     window.addEventListener('pointermove', updatePointer, { passive: true });

@@ -15,7 +15,9 @@ import {
   Sparkles,
 } from 'lucide-react';
 import Link from 'next/link';
+import { useEffect, useRef } from 'react';
 import { Button } from '@/components/ui/button';
+import { startFrameLoop } from '@/lib/frame-loop';
 import { revealStyle } from '@/lib/reveal-style';
 
 const SAMPLE_MATCHES = [
@@ -49,7 +51,37 @@ const SOURCE_LABELS = ['Company career pages', 'ATS feeds', 'Job APIs', 'Public 
 
 const reveal = (delay: number) => revealStyle({ from: 'translateY(22px)', duration: 0.65, delay });
 
+/**
+ * Lets an element bob up and down in the same frames as the background shader. Left to
+ * run by itself, the animation would add frames between those.
+ */
+function useFloating() {
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const element = ref.current;
+    if (!element || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const float = element.animate(
+      { transform: ['none', 'translateY(-8px)', 'none'], easing: 'ease-in-out' },
+      { duration: 4000, iterations: Number.POSITIVE_INFINITY },
+    );
+    float.pause();
+    const startedAt = performance.now();
+    const loop = startFrameLoop((now) => {
+      float.currentTime = Math.max(0, now - startedAt);
+    });
+    return () => {
+      loop.stop();
+      float.cancel();
+    };
+  }, []);
+
+  return ref;
+}
+
 export function InternAIHero() {
+  const floatingRef = useFloating();
+
   return (
     <section className="internai-hero relative px-gutter pb-section-lg pt-[clamp(3.5rem,8vw,7rem)]">
       <div className="internai-orb internai-orb-one" aria-hidden="true" />
@@ -264,8 +296,9 @@ export function InternAIHero() {
             </div>
 
             <div
+              ref={floatingRef}
               aria-hidden="true"
-              className="internai-float absolute -bottom-5 -left-5 hidden rounded-[10px] border border-[var(--editorial-line)] bg-[var(--editorial-coral)] px-4 py-3 text-sm font-bold text-[#30231f] shadow-[var(--editorial-shadow)] sm:block"
+              className="absolute -bottom-5 -left-5 hidden rounded-[10px] border border-[var(--editorial-line)] bg-[var(--editorial-coral)] px-4 py-3 text-sm font-bold text-[#30231f] shadow-[var(--editorial-shadow)] sm:block"
             >
               <MapPin aria-hidden="true" className="mr-2 inline h-4 w-4" />
               Miami or remote

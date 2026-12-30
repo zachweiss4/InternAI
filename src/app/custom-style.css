@@ -876,27 +876,12 @@ body:has(.editorial-home) {
   animation-play-state: paused;
 }
 
-@keyframes internai-float {
-  0%,
-  100% {
-    transform: none;
-  }
-  50% {
-    transform: translateY(-8px);
-  }
-}
-
-.internai-float {
-  animation: internai-float 4s ease-in-out infinite;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .internai-match-row {
     transition: none;
   }
 
-  .internai-reveal,
-  .internai-float {
+  .internai-reveal {
     animation: none;
   }
 }
