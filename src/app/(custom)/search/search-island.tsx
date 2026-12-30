@@ -1,9 +1,8 @@
 'use client';
 
-import { motion, useReducedMotion } from 'framer-motion';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -541,28 +540,47 @@ const ResultList = memo(function ResultList({
   applied: ReadonlySet<string>;
   savedJobIds: ReadonlySet<string>;
 }) {
-  const reduceMotion = useReducedMotion();
+  const listRef = useRef<HTMLDivElement>(null);
   const appliedIds = useMemo(
     () => new Set(results.filter((result) => isGroupApplied(result, applied)).map(({ id }) => id)),
     [results, applied],
   );
 
+  // The list is mounted once per search. Its cards rise into place, the first ones
+  // one after another. Not a CSS animation: those replay when sorting moves a card.
+  useLayoutEffect(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const items = [...(listRef.current?.children ?? [])];
+    // Cards more than two screens below the window are out of reach in that time.
+    const farBelow = window.innerHeight * 3;
+    const end = items.findIndex((item) => item.getBoundingClientRect().top > farBelow);
+    for (const [index, item] of items.slice(0, end === -1 ? undefined : end).entries()) {
+      item.animate(
+        [
+          { opacity: 0, transform: 'translateY(18px)' },
+          { opacity: 1, transform: 'none' },
+        ],
+        {
+          duration: 420,
+          delay: Math.min(index * 40, 240),
+          easing: 'ease-out',
+          fill: 'backwards',
+        },
+      );
+    }
+  }, []);
+
   return (
-    <div className="grid gap-4">
-      {results.map((result, index) => (
-        <motion.div
-          key={result.id}
-          initial={reduceMotion ? false : { opacity: 0, y: 18 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.42, delay: Math.min(index * 0.04, 0.24) }}
-        >
+    <div ref={listRef} className="grid gap-4">
+      {results.map((result) => (
+        <div key={result.id}>
           <ResultCard
             result={result}
             isApplied={appliedIds.has(result.id)}
             isSaved={isGroupMarked(result, savedJobIds)}
             {...actions}
           />
-        </motion.div>
+        </div>
       ))}
     </div>
   );
