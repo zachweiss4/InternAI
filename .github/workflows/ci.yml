@@ -33,6 +33,17 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # Pull requests start from an earlier build's cache. Pushes to main don't, so every merge is
+      # also built from scratch, and that run saves a fresh cache for the next pull requests.
+      - name: Restore Next.js build cache
+        id: next-cache
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: .next/cache
+          key: next-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: next-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
+
       # Runs in the background, next to the steps below. It gets its own copy of the source because
       # `next build` deletes and rewrites .next/types, which this step reads.
       - name: Typecheck
@@ -63,3 +74,11 @@ jobs:
 
       - name: Confirm Typecheck passed
         run: test -f "$RUNNER_TEMP/typecheck-passed"
+
+      # Also saves from a pull request that found nothing to restore.
+      - name: Save Next.js build cache
+        if: steps.next-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v6
+        with:
+          path: .next/cache
+          key: next-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
