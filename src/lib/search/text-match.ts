@@ -9,19 +9,25 @@
  */
 
 export function normalizeText(text: string): string {
-  return text
-    .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
+  return stripAccents(text)
     .toLowerCase()
-    .replace(/[^a-z0-9+#.\s-]/g, ' ')
-    .replace(/\s+/g, ' ')
+    .replace(/[^a-z0-9+#.-]+/g, ' ')
     .trim();
+}
+
+/** Accented letters to plain ones; text without any (nearly all of it) is returned as it is. */
+export function stripAccents(text: string): string {
+  if (!/[\u0080-\uffff]/.test(text)) return text;
+  return text.normalize('NFKD').replace(/[̀-ͯ]/g, '');
 }
 
 /** normalizeText plus separator folding, for term matching. */
 export function normalizeForMatch(text: string): string {
-  return normalizeText(text)
-    .replace(/[-‐‑–—_/]+/g, ' ')
+  const normalized = normalizeText(text);
+  // Only hyphens and dots are left to fold; most text has neither.
+  if (!/[-.]/.test(normalized)) return normalized;
+  return normalized
+    .replace(/-+/g, ' ')
     .replace(/(^|\s)\.+|\.+(?=\s|$)/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();

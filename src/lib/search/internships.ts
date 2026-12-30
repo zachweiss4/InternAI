@@ -39,6 +39,7 @@ import {
   escapeRegex,
   normalizeForMatch,
   normalizeText,
+  stripAccents,
 } from '@/lib/search/text-match';
 
 export type InternshipSource =
@@ -1204,12 +1205,9 @@ function memoizeString<T>(fn: (value: string) => T, maxEntries = 20_000): (value
 const matchHaystack = memoizeString(normalizeForMatch, 4000);
 
 function normalizeLocationText(text: string): string {
-  return text
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
+  return stripAccents(text)
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
     .trim();
 }
 
