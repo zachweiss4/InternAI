@@ -1745,12 +1745,33 @@ export function matchesLocationFilter(
   modality?: InternshipSearchResult['modality'],
 ): boolean {
   if (!filter?.trim()) return true;
-  const normalizedFilter = normalizeLocationText(filter);
+  const { normalizedFilter, matches } = locationFilterFor(filter);
   if (!normalizedFilter) return true;
+  if (normalizedFilter === 'remote' && modality === 'remote') return true;
+  return matches(location);
+}
 
-  const normalizedLocation = normalizeLocationText(location);
+/**
+ * A filter with its answers so far: thousands of listings share a few hundred
+ * places, and one search asks about the same place several times.
+ */
+const locationFilterFor = memoizeString((filter: string) => {
+  const normalizedFilter = normalizeLocationText(filter);
+  return {
+    normalizedFilter,
+    matches: memoizeString((location) =>
+      locationTextMatchesFilter(location, filter, normalizedFilter),
+    ),
+  };
+}, 30);
+
+function locationTextMatchesFilter(
+  location: string,
+  filter: string,
+  normalizedFilter: string,
+): boolean {
   if (normalizedFilter === 'remote') {
-    return modality === 'remote' || containsLocationAlias(normalizedLocation, 'remote');
+    return containsLocationAlias(normalizeLocationText(location), 'remote');
   }
   if (isUsLocationFilter(filter)) {
     return classifyLocation(location) !== 'foreign';
