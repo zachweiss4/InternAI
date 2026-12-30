@@ -20,8 +20,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { useSession } from '@/lib/auth-client';
+import { siteName } from '@/lib/brand';
 import { type NavGroup, type NavItem, navItems } from '@/lib/nav';
-import { siteName } from '@/lib/site';
 import { cn } from '@/lib/utils';
 
 function useIsAuthenticated(): boolean {
