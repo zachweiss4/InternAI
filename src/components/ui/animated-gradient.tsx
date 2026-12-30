@@ -278,6 +278,7 @@ export function AnimatedGradient({
         u_time: gl.getUniformLocation(program, 'u_time'),
         u_resolution: gl.getUniformLocation(program, 'u_resolution'),
         u_pixelRatio: gl.getUniformLocation(program, 'u_pixelRatio'),
+        u_drawnPixelSize: gl.getUniformLocation(program, 'u_drawnPixelSize'),
         u_scale: gl.getUniformLocation(program, 'u_scale'),
         u_rotation: gl.getUniformLocation(program, 'u_rotation'),
         u_color1: gl.getUniformLocation(program, 'u_color1'),
@@ -291,13 +292,17 @@ export function AnimatedGradient({
         u_swirl: gl.getUniformLocation(program, 'u_swirl'),
         u_swirlIterations: gl.getUniformLocation(program, 'u_swirlIterations'),
       };
+      // The pattern depends on the screen's pixel ratio, so the shader is still told
+      // the full-resolution size. Its shapes are soft, so it is drawn at one pixel
+      // per CSS pixel and scaled up, which is a quarter of the work on a 2x screen.
       const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+      const drawRatio = Math.min(pixelRatio, 1);
 
       const resize = () => {
         const width = Math.max(1, container.clientWidth);
         const height = Math.max(1, container.clientHeight);
-        canvas.width = Math.round(width * pixelRatio);
-        canvas.height = Math.round(height * pixelRatio);
+        canvas.width = Math.round(width * drawRatio);
+        canvas.height = Math.round(height * drawRatio);
         gl.viewport(0, 0, canvas.width, canvas.height);
       };
 
@@ -305,7 +310,13 @@ export function AnimatedGradient({
         const elapsed = (time - startTimeRef.current) / 1000;
         const speed = (params.speed / 100) * 5;
         gl.uniform1f(uniforms.u_time, elapsed * speed + params.offset * 0.01);
-        gl.uniform2f(uniforms.u_resolution, canvas.width, canvas.height);
+        const drawnPixelSize = pixelRatio / drawRatio;
+        gl.uniform1f(uniforms.u_drawnPixelSize, drawnPixelSize);
+        gl.uniform2f(
+          uniforms.u_resolution,
+          canvas.width * drawnPixelSize,
+          canvas.height * drawnPixelSize,
+        );
         gl.uniform1f(uniforms.u_pixelRatio, pixelRatio);
         gl.uniform1f(uniforms.u_scale, params.scale);
         gl.uniform1f(uniforms.u_rotation, (params.rotation * Math.PI) / 180);
@@ -475,6 +486,7 @@ precision highp float;
 
 uniform float u_time;
 uniform float u_pixelRatio;
+uniform float u_drawnPixelSize;
 uniform vec2 u_resolution;
 uniform float u_scale;
 uniform float u_rotation;
@@ -529,7 +541,7 @@ vec4 blend_colors(vec4 c1, vec4 c2, vec4 c3, float mixer, float edgesWidth, floa
 }
 
 void main() {
-  vec2 uv = gl_FragCoord.xy / u_resolution.xy;
+  vec2 uv = gl_FragCoord.xy * u_drawnPixelSize / u_resolution.xy;
   float t = .5 * u_time;
   float noise_scale = .0005 + .006 * u_scale;
   uv -= .5;
