@@ -211,7 +211,8 @@ export function AnimatedGradient({
       const gl = canvas.getContext('webgl2', {
         premultipliedAlpha: true,
         alpha: true,
-        antialias: true,
+        // Two triangles that cover the whole canvas have no edges to smooth.
+        antialias: false,
       });
       if (!gl) {
         setHasWebGLError(true);
