@@ -37,14 +37,14 @@ jobs:
       # Without this step Build does its own type check, as it does on Vercel.
       - name: Typecheck
         run: |
-          pnpm typecheck
+          node --run typecheck
           echo "TYPECHECK_PASSED=1" >> "$GITHUB_ENV"
 
       - name: Lint
-        run: pnpm lint
+        run: node --run lint
 
       - name: Test
-        run: pnpm test
+        run: node --run test
 
       - name: Build
-        run: pnpm build
+        run: node --run build
