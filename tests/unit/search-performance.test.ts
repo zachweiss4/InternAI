@@ -43,6 +43,16 @@ describe('search performance regressions (found after the first deploy)', () => 
     expect(performance.now() - started).toBeLessThan(2500);
   });
 
+  it('summarises only the start of a long description, with the same text as cleaning all of it', () => {
+    const words = 'Build dashboards &amp; reports with the analytics team.&nbsp; ';
+    const long = `<div class="job"><p>${words.repeat(200)}</p></div>`;
+    const cleaned = 'Build dashboards & reports with the analytics team. '.repeat(200);
+    expect(__testing.stripHtml(long)).toBe(cleaned.slice(0, 500));
+    // Mostly markup, or a style block that runs past the start: the whole text is needed.
+    expect(__testing.stripHtml(`${'<br class="spacer">'.repeat(300)}Hello`)).toBe('Hello');
+    expect(__testing.stripHtml(`<style>${'a{b:c}'.repeat(500)}</style>Hello`)).toBe('Hello');
+  });
+
   it('does not hold a search for a cold SimplifyJobs download', async () => {
     vi.stubGlobal(
       'fetch',

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { InternshipSearchResult } from '@/lib/search/internships';
 import { canonicalPostingUrl } from '@/lib/search/posting-url';

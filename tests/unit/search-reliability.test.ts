@@ -634,10 +634,58 @@ describe('repeat-search cache (mocked providers)', () => {
     await seed(['Data Analytics Intern']);
     const search = await freshSearch();
     const first = await search({ query: 'data analytics' }, { deadlineMs: 4000 });
-    const requestsAfterFirst = calls.length;
-    await search({ query: 'data analytics' }, { deadlineMs: 4000 });
+    const firstCalls = calls.splice(0);
+    const second = await search({ query: 'data analytics' }, { deadlineMs: 4000 });
     expect(first.diagnostics.cache).toBeUndefined();
-    expect(calls.length).toBe(requestsAfterFirst * 2);
+    expect(second.diagnostics.cache).toBeUndefined();
+    // Pages of single companies are remembered (next test); every other host is asked again.
+    const companyFeeds = /amazon|smartrecruiters|eightfold|microsoft/;
+    const others = (hosts: string[]) => hosts.filter((host) => !companyFeeds.test(host)).sort();
+    expect(others(firstCalls).length).toBeGreaterThan(0);
+    expect(others(calls)).toEqual(others(firstCalls));
+    expect(calls.length).toBeLessThan(firstCalls.length);
+  });
+
+  it('keeps a company board for the next search, whatever it asks, but never a failed answer', async () => {
+    let boardIsUp = false;
+    let boardCalls = 0;
+    httpsMode.current = 'empty';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (!url.includes('/boards/stripe/')) return new Response('', { status: 404 });
+        boardCalls += 1;
+        if (!boardIsUp) return new Response('down', { status: 503 });
+        return Response.json({
+          jobs: [
+            {
+              id: 1,
+              title: 'Data Analytics Intern',
+              absolute_url: 'https://boards.greenhouse.io/stripe/jobs/1',
+              location: { name: 'New York, NY' },
+            },
+            {
+              id: 2,
+              title: 'Marketing Intern',
+              absolute_url: 'https://boards.greenhouse.io/stripe/jobs/2',
+              location: { name: 'New York, NY' },
+            },
+          ],
+        });
+      }),
+    );
+    await seed([]);
+    const search = await freshSearch();
+    const titles = async (query: string) =>
+      (await search({ query }, { deadlineMs: 4000 })).results.map((result) => result.title);
+
+    expect(await titles('data analytics')).toEqual([]);
+    boardIsUp = true;
+    expect(await titles('data analytics')).toEqual(['Data Analytics Intern']);
+    expect(boardCalls).toBe(2);
+    expect(await titles('marketing')).toEqual(['Marketing Intern']);
+    expect(boardCalls).toBe(2);
   });
 
   it('scores a broad search once and never widens it', async () => {
@@ -647,6 +695,7 @@ describe('repeat-search cache (mocked providers)', () => {
     const { __testing } = await import('@/lib/search/internships');
     const baseline = await search({ query: 'internship' }, { deadlineMs: 4000 });
     const requestsForOne = calls.length;
+    __testing.clearSearchCache();
     __testing.resetScoringPasses();
     const broad = await search(
       { query: 'internship', widen: true, groupLocations: true },

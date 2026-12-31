@@ -398,13 +398,23 @@ body:has(.editorial-home) {
   backdrop-filter: blur(20px);
 }
 
+/* Blur only behind surfaces that let it show through: a search can put hundreds of
+ * cards on the page, and each blur is redone whenever the background moves. The
+ * opaque ones keep the stacking context that a backdrop-filter gives them. */
+.editorial-home .editorial-feature-card,
+.editorial-home #how-it-works li,
+.internai-search-shell .internai-result-card {
+  isolation: isolate;
+}
+
 .editorial-home .internai-product-window,
 .editorial-home .internai-command,
 .editorial-home .internai-status-pill,
-.editorial-home .editorial-feature-card,
-.editorial-home #how-it-works li,
+.feature-tone-glass,
+.internai-trust-panel li,
 .internai-search-shell > div > form,
-.internai-search-shell .internai-result-card {
+.dark .editorial-home #how-it-works li,
+.dark .internai-search-shell .internai-result-card {
   backdrop-filter: blur(24px) saturate(145%);
 }
 
@@ -459,6 +469,7 @@ body:has(.editorial-home) {
   box-shadow:
     inset 0 1px rgb(255 255 255 / 0.12),
     0 36px 100px rgb(0 0 0 / 0.44);
+  backdrop-filter: none;
 }
 
 .dark .feature-tone-coral {
@@ -844,8 +855,33 @@ body:has(.editorial-home) {
   }
 }
 
+/* Entrances: see src/lib/reveal-style.ts and <Reveal>. */
+@keyframes internai-reveal {
+  from {
+    opacity: 0;
+    transform: var(--reveal-from);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.internai-reveal {
+  animation: internai-reveal var(--reveal-duration)
+    var(--reveal-ease, cubic-bezier(0.16, 1, 0.3, 1)) var(--reveal-delay) backwards;
+}
+
+.internai-reveal[data-waiting] {
+  animation-play-state: paused;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .internai-match-row {
     transition: none;
+  }
+
+  .internai-reveal {
+    animation: none;
   }
 }

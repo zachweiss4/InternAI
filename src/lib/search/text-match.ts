@@ -9,19 +9,25 @@
  */
 
 export function normalizeText(text: string): string {
-  return text
-    .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
+  return stripAccents(text)
     .toLowerCase()
-    .replace(/[^a-z0-9+#.\s-]/g, ' ')
-    .replace(/\s+/g, ' ')
+    .replace(/[^a-z0-9+#.-]+/g, ' ')
     .trim();
+}
+
+/** Accented letters to plain ones; text without any (nearly all of it) is returned as it is. */
+export function stripAccents(text: string): string {
+  if (!/[\u0080-\uffff]/.test(text)) return text;
+  return text.normalize('NFKD').replace(/[̀-ͯ]/g, '');
 }
 
 /** normalizeText plus separator folding, for term matching. */
 export function normalizeForMatch(text: string): string {
-  return normalizeText(text)
-    .replace(/[-‐‑–—_/]+/g, ' ')
+  const normalized = normalizeText(text);
+  // Only hyphens and dots are left to fold; most text has neither.
+  if (!/[-.]/.test(normalized)) return normalized;
+  return normalized
+    .replace(/-+/g, ' ')
     .replace(/(^|\s)\.+|\.+(?=\s|$)/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -31,13 +37,10 @@ export function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-const termPatternCache = new Map<string, RegExp>();
-
-function termPattern(term: string): RegExp | null {
+/** The pattern for one term without its word boundaries, or null for an empty term. */
+function termSource(term: string): string | null {
   const normalized = normalizeForMatch(term);
   if (!normalized) return null;
-  const cached = termPatternCache.get(normalized);
-  if (cached) return cached;
   const phrase = escapeRegex(normalized).replace(/ /g, '\\s+');
   // Allow plurals (analyst -> analysts) and engineer -> engineering, but not
   // open-ended suffixes ("staff" must not match "staffing").
@@ -49,9 +52,43 @@ function termPattern(term: string): RegExp | null {
       : isWord && lastToken.length >= 4
         ? '(?:s|es)?'
         : 's?';
-  const pattern = new RegExp(`(?:^|[^a-z0-9+#])${phrase}${suffix}(?=$|[^a-z0-9+#])`);
-  termPatternCache.set(normalized, pattern);
+  return `${phrase}${suffix}`;
+}
+
+function wholeWords(source: string): RegExp {
+  return new RegExp(`(?:^|[^a-z0-9+#])(?:${source})(?=$|[^a-z0-9+#])`);
+}
+
+const termPatternCache = new Map<string, RegExp | null>();
+
+function termPattern(term: string): RegExp | null {
+  const cached = termPatternCache.get(term);
+  if (cached !== undefined) return cached;
+  const source = termSource(term);
+  const pattern = source ? wholeWords(source) : null;
+  if (termPatternCache.size >= 5000) termPatternCache.clear();
+  termPatternCache.set(term, pattern);
   return pattern;
+}
+
+/** One combined pattern per list of terms, kept for as long as the list itself. */
+const anyTermPatternCache = new WeakMap<readonly string[], RegExp | null>();
+
+/**
+ * True when any of `terms` appears in a haystack already passed through
+ * normalizeForMatch.  Same answer as asking for each term in turn, in one scan.
+ */
+export function containsAnyNormalizedTerm(
+  normalizedHaystack: string,
+  terms: readonly string[],
+): boolean {
+  let pattern = anyTermPatternCache.get(terms);
+  if (pattern === undefined) {
+    const sources = terms.map(termSource).filter((source) => source !== null);
+    pattern = sources.length > 0 ? wholeWords(sources.join('|')) : null;
+    anyTermPatternCache.set(terms, pattern);
+  }
+  return pattern ? pattern.test(normalizedHaystack) : false;
 }
 
 /**

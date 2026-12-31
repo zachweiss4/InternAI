@@ -2,8 +2,8 @@
 
 // @:user-owned
 
-import { motion, useReducedMotion } from 'framer-motion';
 import { ArrowDown, BellRing, CircleCheckBig, Search, SlidersHorizontal } from 'lucide-react';
+import { Reveal } from '@/components/custom/reveal';
 
 const STEPS = [
   {
@@ -45,17 +45,15 @@ const STEPS = [
 ];
 
 export function InternAIHowItWorks() {
-  const reduceMotion = useReducedMotion();
-
   return (
     <section id="how-it-works" className="px-gutter py-section-lg">
       <div className="editorial-page">
         <div className="grid gap-10 lg:grid-cols-[minmax(19rem,0.7fr)_minmax(0,1.3fr)] lg:items-start lg:gap-16">
-          <motion.aside
-            initial={reduceMotion ? false : { opacity: 0, x: -24 }}
-            whileInView={{ opacity: 1, x: 0 }}
-            viewport={{ once: true, amount: 0.35 }}
-            transition={{ duration: 0.65, ease: [0.16, 1, 0.3, 1] }}
+          <Reveal
+            as="aside"
+            from="translateX(-24px)"
+            amount={0.35}
+            duration={0.65}
             className="lg:sticky lg:top-28"
           >
             <p className="editorial-kicker">From idea to application</p>
@@ -88,18 +86,19 @@ export function InternAIHowItWorks() {
                 )}
               </ul>
             </div>
-          </motion.aside>
+          </Reveal>
 
           <ol className="relative grid gap-5 before:absolute before:bottom-7 before:left-[1.4rem] before:top-7 before:w-px before:bg-[var(--editorial-line)] sm:before:left-[2.65rem]">
             {STEPS.map((step, index) => {
               const Icon = step.icon;
               return (
-                <motion.li
+                <Reveal
+                  as="li"
                   key={step.number}
-                  initial={reduceMotion ? false : { opacity: 0, x: 28 }}
-                  whileInView={{ opacity: 1, x: 0 }}
-                  viewport={{ once: true, amount: 0.3 }}
-                  transition={{ duration: 0.6, delay: index * 0.06, ease: [0.16, 1, 0.3, 1] }}
+                  from="translateX(28px)"
+                  amount={0.3}
+                  duration={0.6}
+                  delay={index * 0.06}
                   className="relative grid gap-4 rounded-[16px] border border-[var(--editorial-line)] bg-[var(--editorial-cream)] p-5 shadow-[0_16px_42px_rgb(31_43_34_/_0.07)] sm:grid-cols-[4rem_1fr] sm:gap-6 sm:p-7"
                 >
                   <div className="relative z-10 flex h-12 w-12 items-center justify-center rounded-[12px] bg-[var(--editorial-sage)] text-[var(--editorial-moss-deep)] sm:h-14 sm:w-14">
@@ -129,7 +128,7 @@ export function InternAIHowItWorks() {
                       className="absolute -bottom-4 right-6 z-20 h-7 w-7 rounded-full border border-[var(--editorial-line)] bg-[var(--editorial-paper)] p-1.5 text-[var(--editorial-moss-deep)]"
                     />
                   )}
-                </motion.li>
+                </Reveal>
               );
             })}
           </ol>

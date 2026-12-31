@@ -5,7 +5,7 @@ import { loadCoawpListings } from '@/lib/search/coawp-listings';
 import { COMPANY_DIRECTORY, type CompanyDirectoryEntry } from '@/lib/search/company-directory';
 import type { CuratedListing, CuratedLoad } from '@/lib/search/curated-list';
 import { canonicalPostingUrl, postingIdentifierQuery } from '@/lib/search/posting-url';
-import { createTtlCache } from '@/lib/search/result-cache';
+import { createTtlCache, type TtlCache } from '@/lib/search/result-cache';
 import {
   normalizePostingDate,
   normalizeUnixPostingDate,
@@ -34,11 +34,13 @@ import {
   withSearchRun,
 } from '@/lib/search/source-runtime';
 import {
+  containsAnyNormalizedTerm,
   containsNormalizedTerm,
   correctRoleSpelling,
   escapeRegex,
   normalizeForMatch,
   normalizeText,
+  stripAccents,
 } from '@/lib/search/text-match';
 
 export type InternshipSource =
@@ -1135,17 +1137,36 @@ async function postProviderJson<T>(
   });
 }
 
+const SUMMARY_LENGTH = 500;
+/** Enough of a description to fill a summary, unless most of it is markup or spaces. */
+const SUMMARY_SOURCE_LENGTH = 1500;
+
+/** The first 500 characters of a description, as plain text. */
 function stripHtml(input?: string | null): string | undefined {
   if (!input) return undefined;
-  return input
+  if (input.length > SUMMARY_SOURCE_LENGTH) {
+    let start = input.slice(0, SUMMARY_SOURCE_LENGTH);
+    // Leave out a tag that the cut would split.
+    const open = start.indexOf('<', start.lastIndexOf('>') + 1);
+    if (open >= 0) start = start.slice(0, open);
+    if (!/<(?:style|script)/i.test(start)) {
+      const text = htmlToText(start);
+      // The last few characters may be half of an entity; the summary must end before them.
+      if (text.length > SUMMARY_LENGTH + 10) return text.slice(0, SUMMARY_LENGTH);
+    }
+  }
+  return htmlToText(input).slice(0, SUMMARY_LENGTH);
+}
+
+function htmlToText(html: string): string {
+  return html
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/g, ' ')
     .replace(/&amp;/g, '&')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 500);
+    .trim();
 }
 
 function decodeHtml(input: string): string {
@@ -1184,12 +1205,17 @@ function includesNormalizedTerm(haystack: string, term: string): boolean {
   return containsNormalizedTerm(matchHaystack(haystack), term);
 }
 
+/** includesNormalizedTerm for a list of terms: true when any of them appears. */
+function includesAnyNormalizedTerm(haystack: string, terms: readonly string[]): boolean {
+  return containsAnyNormalizedTerm(matchHaystack(haystack), terms);
+}
+
 /**
  * Small bounded memo for pure string functions on the per-result hot path.
  * A broad search scores ~5,000 listings; without this, location
  * classification and query-intent resolution dominated response time.
  */
-function memoizeString<T>(fn: (value: string) => T, maxEntries = 5000): (value: string) => T {
+function memoizeString<T>(fn: (value: string) => T, maxEntries = 20_000): (value: string) => T {
   const cache = new Map<string, T>();
   return (value: string) => {
     const hit = cache.get(value);
@@ -1204,12 +1230,9 @@ function memoizeString<T>(fn: (value: string) => T, maxEntries = 5000): (value: 
 const matchHaystack = memoizeString(normalizeForMatch, 4000);
 
 function normalizeLocationText(text: string): string {
-  return text
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
+  return stripAccents(text)
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
     .trim();
 }
 
@@ -1241,13 +1264,16 @@ function containsLocationAlias(normalizedValue: string, alias: string): boolean 
   return normalizedValue === normalizedAlias || containsTokenSequence(valueTokens, aliasTokens);
 }
 
-function isUsLocationFilter(filter: string): boolean {
+/** How many different typed filters to remember the derived answers for. */
+const FILTER_MEMO_ENTRIES = 200;
+
+const isUsLocationFilter = memoizeString((filter: string): boolean => {
   const normalizedFilter = normalizeLocationText(filter);
   return (
     normalizedFilter === 'america' ||
     US_COUNTRY_ALIASES.some((alias) => normalizeLocationText(alias) === normalizedFilter)
   );
-}
+}, FILTER_MEMO_ENTRIES);
 
 function isKnownUsCityLocationFilter(filter: string): boolean {
   const normalizedFilter = normalizeLocationText(filter);
@@ -1261,7 +1287,7 @@ export function isWorldwideLocationFilter(filter?: string | null): boolean {
   );
 }
 
-function stateAliasesForFilter(filter: string): string[] {
+const stateAliasesForFilter = memoizeString((filter: string): string[] => {
   const normalizedFilter = normalizeLocationText(filter);
   for (const aliases of Object.values(US_STATE_ALIASES)) {
     if (aliases.some((alias) => normalizeLocationText(alias) === normalizedFilter)) {
@@ -1269,10 +1295,13 @@ function stateAliasesForFilter(filter: string): string[] {
     }
   }
   return [];
-}
+}, FILTER_MEMO_ENTRIES);
 
 /** Asked once per listing with the same filter, so the answer is kept. */
-const locationAliasesForFilter = memoizeString(locationAliasesForFilterUncached, 200);
+const locationAliasesForFilter = memoizeString(
+  locationAliasesForFilterUncached,
+  FILTER_MEMO_ENTRIES,
+);
 
 function locationAliasesForFilterUncached(filter: string): string[] {
   if (isUsLocationFilter(filter)) {
@@ -1581,6 +1610,45 @@ function segmentCodes(segment: string): string[] {
 const US_FULL_STATE_NAMES = Object.keys(US_STATE_ALIASES).concat(['puerto rico', 'washington d c']);
 
 /**
+ * A list of place names that can be asked "is any of these in this text?" by
+ * looking up each run of words, instead of searching the text for every name.
+ */
+function placeIndex(names: string[]) {
+  const byName = new Map(names.map((name) => [normalizeLocationText(name), name]));
+  byName.delete('');
+  const longest = Math.max(...[...byName.keys()].map((name) => name.split(' ').length));
+  const found = (normalizedText: string, stopAtFirst: boolean): Set<string> => {
+    const words = normalizedText.split(' ');
+    const matches = new Set<string>();
+    for (let start = 0; start < words.length; start += 1) {
+      let run = '';
+      for (let end = start; end < words.length && end < start + longest; end += 1) {
+        run = run ? `${run} ${words[end]}` : (words[end] ?? '');
+        const name = byName.get(run);
+        if (name === undefined) continue;
+        matches.add(name);
+        if (stopAtFirst) return matches;
+      }
+    }
+    return matches;
+  };
+  return {
+    appearsIn: (normalizedText: string) => found(normalizedText, true).size > 0,
+    /** The names in the text, in the order of the list. */
+    namesIn: (normalizedText: string) => {
+      const matches = found(normalizedText, false);
+      return matches.size > 0 ? names.filter((name) => matches.has(name)) : [];
+    },
+  };
+}
+
+const US_COUNTRY_INDEX = placeIndex(US_COUNTRY_ALIASES);
+const US_STATE_NAME_INDEX = placeIndex(US_FULL_STATE_NAMES);
+const NON_US_COUNTRY_INDEX = placeIndex(NON_US_COUNTRY_MARKERS);
+const FOREIGN_CITY_INDEX = placeIndex(FOREIGN_CITY_MARKERS);
+const US_CITY_INDEX = placeIndex([...Object.keys(US_CITY_STATES), ...US_CITY_LOCATION_FILTERS]);
+
+/**
  * Classify one location segment ("Austin, TX", "Remote - Canada",
  * "Toronto, ON, Canada").  Signals are tiered so that an explicit country
  * outranks a bare city ("Boston, United Kingdom" is foreign), while a U.S.
@@ -1596,9 +1664,9 @@ export function classifyLocationSegment(rawSegment: string): LocationClass {
   let usLevel = 0;
   let foreignLevel = 0;
 
-  if (US_COUNTRY_ALIASES.some((alias) => containsLocationAlias(normalized, alias))) usLevel = 3;
+  if (US_COUNTRY_INDEX.appearsIn(normalized)) usLevel = 3;
 
-  const stateNames = US_FULL_STATE_NAMES.filter((name) => containsLocationAlias(normalized, name));
+  const stateNames = US_STATE_NAME_INDEX.namesIn(normalized);
   if (stateNames.length > 0) usLevel = Math.max(usLevel, 3);
   // Remove state names before looking for countries ("New Mexico" is not Mexico).
   const withoutStates = stateNames.reduce(
@@ -1606,12 +1674,11 @@ export function classifyLocationSegment(rawSegment: string): LocationClass {
     normalized,
   );
 
-  if (NON_US_COUNTRY_MARKERS.some((country) => containsLocationAlias(withoutStates, country))) {
+  // Removing a name leaves extra spaces behind.
+  if (NON_US_COUNTRY_INDEX.appearsIn(withoutStates.replace(/\s+/g, ' ').trim())) {
     foreignLevel = 3;
   }
-  const hasForeignCity = FOREIGN_CITY_MARKERS.some((city) =>
-    containsLocationAlias(normalized, city),
-  );
+  const hasForeignCity = FOREIGN_CITY_INDEX.appearsIn(normalized);
   if (hasForeignCity) foreignLevel = Math.max(foreignLevel, 1);
 
   for (const code of segmentCodes(segment)) {
@@ -1629,12 +1696,7 @@ export function classifyLocationSegment(rawSegment: string): LocationClass {
     }
   }
 
-  if (Object.keys(US_CITY_STATES).some((city) => containsLocationAlias(normalized, city))) {
-    usLevel = Math.max(usLevel, 1);
-  }
-  if (US_CITY_LOCATION_FILTERS.some((city) => containsLocationAlias(normalized, city))) {
-    usLevel = Math.max(usLevel, 1);
-  }
+  if (US_CITY_INDEX.appearsIn(normalized)) usLevel = Math.max(usLevel, 1);
 
   if (usLevel === 0 && foreignLevel === 0) return 'unknown';
   if (usLevel >= foreignLevel) return 'us';
@@ -1682,7 +1744,10 @@ function hasExplicitNonUsLocationSignal(location: string): boolean {
 }
 
 function isExplicitNonUsLocationRequest(location?: string | null): boolean {
-  if (!location?.trim()) return false;
+  return location?.trim() ? namesPlaceOutsideUs(location) : false;
+}
+
+const namesPlaceOutsideUs = memoizeString((location: string): boolean => {
   if (isWorldwideLocationFilter(location)) return true;
   if (normalizeLocationText(location) === 'remote') return false;
   if (isUsLocationFilter(location)) return false;
@@ -1692,7 +1757,7 @@ function isExplicitNonUsLocationRequest(location?: string | null): boolean {
   if (hasExplicitNonUsLocationSignal(location)) return true;
 
   return true;
-}
+}, FILTER_MEMO_ENTRIES);
 
 function shouldApplyDefaultUsLocationPolicy(options: {
   location?: string | null;
@@ -1721,26 +1786,50 @@ export function matchesSearchLocationPolicy(
   return matchesLocationFilter(location, 'United States', modality);
 }
 
+/** A listing's location with city shorthands spelled out ("NYC" as "New York, NY"), normalized. */
+const expandedLocationText = memoizeString((location: string) =>
+  normalizeLocationText(splitLocationSegments(location).map(expandLocationShorthand).join(' ; ')),
+);
+
 export function matchesLocationFilter(
   location: string,
   filter?: string | null,
   modality?: InternshipSearchResult['modality'],
 ): boolean {
   if (!filter?.trim()) return true;
-  const normalizedFilter = normalizeLocationText(filter);
+  const { normalizedFilter, matches } = locationFilterFor(filter);
   if (!normalizedFilter) return true;
+  if (normalizedFilter === 'remote' && modality === 'remote') return true;
+  return matches(location);
+}
 
-  const normalizedLocation = normalizeLocationText(location);
+/**
+ * A filter with its answers so far: thousands of listings share a few hundred
+ * places, and one search asks about the same place several times.
+ */
+const locationFilterFor = memoizeString((filter: string) => {
+  const normalizedFilter = normalizeLocationText(filter);
+  return {
+    normalizedFilter,
+    matches: memoizeString((location) =>
+      locationTextMatchesFilter(location, filter, normalizedFilter),
+    ),
+  };
+}, 30);
+
+function locationTextMatchesFilter(
+  location: string,
+  filter: string,
+  normalizedFilter: string,
+): boolean {
   if (normalizedFilter === 'remote') {
-    return modality === 'remote' || containsLocationAlias(normalizedLocation, 'remote');
+    return containsLocationAlias(normalizeLocationText(location), 'remote');
   }
   if (isUsLocationFilter(filter)) {
     return classifyLocation(location) !== 'foreign';
   }
 
-  const expandedLocation = normalizeLocationText(
-    splitLocationSegments(location).map(expandLocationShorthand).join(' ; '),
-  );
+  const expandedLocation = expandedLocationText(location);
   if (
     locationAliasesForFilter(filter).some((alias) => containsLocationAlias(expandedLocation, alias))
   ) {
@@ -1756,7 +1845,7 @@ export function matchesLocationFilter(
   return false;
 }
 
-function stateNameForFilter(filter: string): string | null {
+const stateNameForFilter = memoizeString((filter: string): string | null => {
   const aliases = stateAliasesForFilter(filter);
   if (aliases.length === 0) return null;
   return (
@@ -1764,7 +1853,7 @@ function stateNameForFilter(filter: string): string | null {
       values.some((alias) => aliases.includes(alias)),
     )?.[0] ?? null
   );
-}
+}, FILTER_MEMO_ENTRIES);
 
 function providerLocationFilter(location?: string | null): string | null {
   if (!location?.trim()) return null;
@@ -2511,12 +2600,12 @@ function fallbackRoleTerms(query: string): string[] {
   );
 }
 
-export function roleMatchTermsFor(query: string): string[] {
+export const roleMatchTermsFor = memoizeString((query: string): string[] => {
   const intent = roleIntentForQuery(query);
   if (intent) return intent.matchTerms;
   if (isGenericInternshipQuery(query)) return [];
   return fallbackRoleTerms(query);
-}
+}, 500);
 
 /** Human-readable fields recognized in a query (for UI/diagnostics). */
 export function recognizedRoleFields(query: string): string[] {
@@ -2943,7 +3032,7 @@ function profileSignalsFor(profile?: SearchProfile | null): ProfileSignal[] {
   const resumeHaystack = normalizeText(profile.resumeText ?? '');
   if (resumeHaystack) {
     for (const catalogItem of RESUME_SIGNAL_CATALOG) {
-      if (catalogItem.terms.some((term) => includesNormalizedTerm(resumeHaystack, term))) {
+      if (includesAnyNormalizedTerm(resumeHaystack, catalogItem.terms)) {
         addProfileSignal(
           signals,
           catalogItem.label,
@@ -3036,7 +3125,7 @@ function fitReasonsForResult(
 function containsRoleSignal(text: string, queryTerms: string[]): boolean {
   if (queryTerms.length === 0) return true;
   const normalized = normalizeText(text);
-  return queryTerms.some((term) => includesNormalizedTerm(normalized, term));
+  return includesAnyNormalizedTerm(normalized, queryTerms);
 }
 
 function queryVariants(query: string): string[] {
@@ -3155,15 +3244,13 @@ function hasFullTimeCareerSignal(result: Omit<InternshipSearchResult, 'matchScor
   const explicitInternship = hasExplicitInternshipListingSignal(result);
   const titleHasInternship = hasStrongInternshipSignal(title);
   const seniorSignal =
-    HARD_NON_INTERNSHIP_TERMS.some((term) => includesNormalizedTerm(title, term)) ||
-    (!titleHasInternship &&
-      SOFT_NON_INTERNSHIP_TITLE_TERMS.some((term) => includesNormalizedTerm(title, term)));
-  const fullTimeSignal = FULL_TIME_EXCLUSION_TERMS.some(
-    (term) => includesNormalizedTerm(title, term) || includesNormalizedTerm(applyUrl, term),
-  );
+    includesAnyNormalizedTerm(title, HARD_NON_INTERNSHIP_TERMS) ||
+    (!titleHasInternship && includesAnyNormalizedTerm(title, SOFT_NON_INTERNSHIP_TITLE_TERMS));
+  const fullTimeSignal =
+    includesAnyNormalizedTerm(title, FULL_TIME_EXCLUSION_TERMS) ||
+    includesAnyNormalizedTerm(applyUrl, FULL_TIME_EXCLUSION_TERMS);
   const descriptionFullTimeSignal =
-    !explicitInternship &&
-    FULL_TIME_EXCLUSION_TERMS.some((term) => includesNormalizedTerm(description, term));
+    !explicitInternship && includesAnyNormalizedTerm(description, FULL_TIME_EXCLUSION_TERMS);
 
   return seniorSignal || (!explicitInternship && fullTimeSignal) || descriptionFullTimeSignal;
 }
@@ -3177,6 +3264,7 @@ function inferModality(primary: string, description = ''): 'remote' | 'hybrid' |
   const lower = primary.toLowerCase();
   if (/\bremote\b|work from home|\bwfh\b/.test(lower)) return 'remote';
   if (/\bhybrid\b/.test(lower)) return 'hybrid';
+  if (!/remote|hybrid/i.test(description)) return 'on-site';
   const text = description.toLowerCase();
   const negated = /\b(not|non|no)[-\s]+(a\s+)?(remote|hybrid)\b/.test(text);
   if (!negated) {
@@ -3231,26 +3319,28 @@ function isSocialJobUrl(url: URL): boolean {
   return false;
 }
 
+const SOCIAL_LISTING_TERMS = [
+  'apply',
+  'applications open',
+  'application open',
+  'now open',
+  'hiring',
+  'join our',
+  'opening',
+  'open role',
+  'position',
+  'job',
+  'opportunity',
+  'recruiting',
+  'we are looking',
+  'were looking',
+  'we re looking',
+];
+
 function hasSocialListingSignal(text: string): boolean {
   const normalized = normalizeText(text);
   if (!hasInternshipSignal(normalized)) return false;
-  return [
-    'apply',
-    'applications open',
-    'application open',
-    'now open',
-    'hiring',
-    'join our',
-    'opening',
-    'open role',
-    'position',
-    'job',
-    'opportunity',
-    'recruiting',
-    'we are looking',
-    'were looking',
-    'we re looking',
-  ].some((term) => includesNormalizedTerm(normalized, term));
+  return includesAnyNormalizedTerm(normalized, SOCIAL_LISTING_TERMS);
 }
 
 function isCompanyCareerResult(result: Omit<InternshipSearchResult, 'matchScore'>): boolean {
@@ -3279,6 +3369,7 @@ function isThirdPartyBoardResult(result: Omit<InternshipSearchResult, 'matchScor
   return Boolean(host && hostMatches(host, THIRD_PARTY_BOARD_HOSTS));
 }
 
+/** Match score of a listing that isOpenInternshipPosting has already accepted. */
 function scoreResult(
   result: Omit<InternshipSearchResult, 'matchScore'>,
   queryTerms: string[],
@@ -3302,10 +3393,7 @@ function scoreResult(
   if (isCompanyCareerResult(result)) score += 14;
   if (isThirdPartyBoardResult(result)) score -= 8;
 
-  const hasInternship = hasExplicitInternshipListingSignal(result);
-  const hasStrongInternship = hasStrongInternshipSignal(haystack);
-  if (hasStrongInternship) score += 30;
-  else if (hasInternship) score += 18;
+  score += hasStrongInternshipSignal(haystack) ? 30 : 18;
   if (/\bintern(ship)?\b/i.test(result.title)) score += 18;
 
   const matchedTerms = queryTerms.filter((term) => includesNormalizedTerm(haystack, term));
@@ -3367,14 +3455,9 @@ function scoreResult(
   if (result.modality === 'remote') score += 3;
   // Seniority is judged from the title only ("you will lead..." in a
   // description, or "Product Manager Intern", is not a senior role).
-  if (
-    !hasStrongInternshipSignal(title) &&
-    NON_INTERNSHIP_TERMS.some((term) => includesNormalizedTerm(title, term))
-  ) {
+  if (!hasStrongInternshipSignal(title) && includesAnyNormalizedTerm(title, NON_INTERNSHIP_TERMS)) {
     score -= 34;
   }
-  if (!hasInternship) score -= 28;
-  if (hasFullTimeCareerSignal(result)) score -= 50;
   if (
     (result.source === 'Web Search' || result.source === 'Social Web') &&
     titleMatches.length === 0
@@ -3451,32 +3534,35 @@ function companyEntryMatchesName(entry: CompanyDirectoryEntry, company: string):
   });
 }
 
-function resultMatchesCompanyEntry(
-  result: Omit<InternshipSearchResult, 'matchScore'>,
-  entry: CompanyDirectoryEntry,
-): boolean {
-  const inferredEmployer = inferEmployerFromUrl(result.applyUrl);
-  if (inferredEmployer && companyEntryMatchesName(entry, inferredEmployer)) return true;
-
-  const haystack = normalizeText(
-    `${result.company} ${result.title} ${result.description ?? ''} ${result.applyUrl}`,
-  );
-  return companyNames(entry).some((name) => includesNormalizedTerm(haystack, name));
-}
+/** What a typed company name stands for, worked out once per name. */
+const companyFilterFor = memoizeString((company: string) => {
+  const entries = selectedCompanyEntries(company);
+  return {
+    entries,
+    /** The typed name and every name of the directory companies it selects. */
+    names: [normalizeText(company), ...entries.flatMap(companyNames)],
+    matchesEmployer: memoizeString((employer) =>
+      entries.some((entry) => companyEntryMatchesName(entry, employer)),
+    ),
+  };
+}, 50);
 
 export function matchesCompanyResult(
   result: Omit<InternshipSearchResult, 'matchScore'>,
   company?: string | null,
 ): boolean {
   if (!company?.trim()) return true;
-  const selectedEntries = selectedCompanyEntries(company);
-  if (selectedEntries.some((entry) => resultMatchesCompanyEntry(result, entry))) return true;
-
-  const normalizedCompany = normalizeText(company);
-  const haystack = normalizeText(
-    `${result.company} ${result.title} ${result.description ?? ''} ${result.applyUrl}`,
+  const { entries, names, matchesEmployer } = companyFilterFor(company);
+  if (entries.length > 0) {
+    const employer = inferEmployerFromUrl(result.applyUrl);
+    if (employer && matchesEmployer(employer)) return true;
+  }
+  return containsAnyNormalizedTerm(
+    normalizeForMatch(
+      `${result.company} ${result.title} ${result.description ?? ''} ${result.applyUrl}`,
+    ),
+    names,
   );
-  return includesNormalizedTerm(haystack, normalizedCompany);
 }
 
 function usesTemporarilyDisabledHost(result: Omit<InternshipSearchResult, 'matchScore'>): boolean {
@@ -3576,18 +3662,13 @@ const BROAD_TITLE_TOKENS = new Set([
   'junior',
 ]);
 
-function isBroadTitle(title: string, company: string): boolean {
-  const companyTokens = new Set(normalizeForMatch(company).split(' '));
-  const tokens = normalizeForMatch(title)
+function isBroadTitle(normalizedTitle: string, company: string): boolean {
+  const specific = normalizedTitle
     .split(' ')
-    .filter(
-      (token) =>
-        token &&
-        !companyTokens.has(token) &&
-        !/^\d+$/.test(token) &&
-        !BROAD_TITLE_TOKENS.has(token),
-    );
-  return tokens.length === 0;
+    .filter((token) => token && !BROAD_TITLE_TOKENS.has(token) && !/^\d+$/.test(token));
+  if (specific.length === 0) return true;
+  const companyTokens = new Set(normalizeForMatch(company).split(' '));
+  return specific.every((token) => companyTokens.has(token));
 }
 
 const PM_NEGATIVE_ROLES = [
@@ -3627,17 +3708,39 @@ const PM_CONTEXT_TERMS = [
   'product discovery',
 ];
 
-function productManagementRelevance(
-  title: string,
-  description: string,
-  broadTitle: boolean,
-): 'title' | 'related' | null {
-  const normalizedTitle = normalizeForMatch(title);
-  const hasExplicitTitle = PM_EXPLICIT_TERMS.some((term) =>
-    containsNormalizedTerm(normalizedTitle, term),
-  );
+/** The parts of a listing that say what the job is, normalized when first needed. */
+class RoleText {
+  private broad: boolean | undefined;
+  private matchTitle: string | undefined;
+  private matchDescription: string | undefined;
+
+  constructor(
+    private readonly title: string,
+    private readonly company: string,
+    private readonly description: string,
+  ) {}
+
+  get normalizedTitle(): string {
+    this.matchTitle ??= normalizeForMatch(this.title);
+    return this.matchTitle;
+  }
+
+  get normalizedDescription(): string {
+    this.matchDescription ??= normalizeForMatch(this.description);
+    return this.matchDescription;
+  }
+
+  get broadTitle(): boolean {
+    this.broad ??= isBroadTitle(this.normalizedTitle, this.company);
+    return this.broad;
+  }
+}
+
+function productManagementRelevance(role: RoleText): 'title' | 'related' | null {
+  const { normalizedTitle } = role;
+  const hasExplicitTitle = containsAnyNormalizedTerm(normalizedTitle, PM_EXPLICIT_TERMS);
   if (hasExplicitTitle) return 'title';
-  if (PM_NEGATIVE_ROLES.some((term) => containsNormalizedTerm(normalizedTitle, term))) return null;
+  if (containsAnyNormalizedTerm(normalizedTitle, PM_NEGATIVE_ROLES)) return null;
   // "Product Intern", "Product Development Intern", "Product Analyst Intern",
   // "Intern - Product (Summer 2027)".  "Product" anywhere near "intern" is not
   // enough: "Software Engineer, Internship - Connectivity Platform and Product"
@@ -3650,12 +3753,11 @@ function productManagementRelevance(
       normalizedTitle,
     );
   if (productIntern) return 'title';
-  if (!broadTitle) return null;
-  const text = normalizeForMatch(`${title} ${description}`);
-  const explicit = PM_EXPLICIT_TERMS.some((term) => containsNormalizedTerm(text, term));
+  if (!role.broadTitle) return null;
+  const text = `${normalizedTitle} ${role.normalizedDescription}`;
+  const explicit = containsAnyNormalizedTerm(text, PM_EXPLICIT_TERMS);
   const context =
-    containsNormalizedTerm(text, 'product') &&
-    PM_CONTEXT_TERMS.some((term) => containsNormalizedTerm(text, term));
+    containsNormalizedTerm(text, 'product') && containsAnyNormalizedTerm(text, PM_CONTEXT_TERMS);
   return explicit || context ? 'related' : null;
 }
 
@@ -3672,18 +3774,21 @@ export function roleRelevanceForResult(
   result: Pick<InternshipSearchResult, 'title' | 'company'> & { description?: string },
   query: string,
 ): 'title' | 'related' | null {
+  return roleRelevance(
+    new RoleText(result.title ?? '', result.company ?? '', result.description ?? ''),
+    query,
+  );
+}
+
+function roleRelevance(role: RoleText, query: string): 'title' | 'related' | null {
   const intents = roleIntentsForQuery(query);
-  const title = result.title ?? '';
-  const description = result.description ?? '';
-  const broadTitle = isBroadTitle(title, result.company ?? '');
-  const normalizedTitle = normalizeForMatch(title);
-  const normalizedDescription = normalizeForMatch(description);
+  const { normalizedTitle } = role;
 
   if (intents.length === 0) {
     const terms = roleMatchTermsFor(query);
     if (terms.length === 0) return 'title';
-    if (terms.some((term) => containsNormalizedTerm(normalizedTitle, term))) return 'title';
-    if (broadTitle && terms.some((term) => containsNormalizedTerm(normalizedDescription, term))) {
+    if (containsAnyNormalizedTerm(normalizedTitle, terms)) return 'title';
+    if (role.broadTitle && containsAnyNormalizedTerm(role.normalizedDescription, terms)) {
       return 'related';
     }
     return null;
@@ -3692,17 +3797,17 @@ export function roleRelevanceForResult(
   let related = false;
   for (const intent of intents) {
     if (intent.key === 'product management') {
-      const relevance = productManagementRelevance(title, description, broadTitle);
+      const relevance = productManagementRelevance(role);
       if (relevance === 'title') return 'title';
       if (relevance === 'related') related = true;
       continue;
     }
-    if (intent.matchTerms.some((term) => containsNormalizedTerm(normalizedTitle, term))) {
+    if (containsAnyNormalizedTerm(normalizedTitle, intent.matchTerms)) {
       return 'title';
     }
     if (
-      broadTitle &&
-      intent.matchTerms.some((term) => containsNormalizedTerm(normalizedDescription, term))
+      role.broadTitle &&
+      containsAnyNormalizedTerm(role.normalizedDescription, intent.matchTerms)
     ) {
       related = true;
     }
@@ -4619,66 +4724,120 @@ async function searchAdzuna(
   }));
 }
 
-async function searchGreenhouseBoard(
+/**
+ * A provider's answer is kept in memory for as long as a repeated search is, so
+ * the next search on this instance does not download, parse and map it again.
+ * Failures are never kept.  A remembered answer still counts as a lookup.
+ */
+const PROVIDER_MEMORY_TTL_MS = 30 * 60_000;
+
+async function remembered<T>(
+  cache: TtlCache<T>,
+  key: string,
+  load: () => Promise<T | null>,
+): Promise<T | null> {
+  const known = cache.get(key);
+  if (known) {
+    markSourceUsed();
+    return known.value;
+  }
+  const value = await load();
+  if (value !== null) cache.set(key, value);
+  return value;
+}
+
+const boardMemory = createTtlCache<InternshipSearchResult[]>({
+  ttlMs: PROVIDER_MEMORY_TTL_MS,
+  maxEntries: 100,
+});
+
+/** Search pages and job pages of companies that are asked per query (Workday, Eightfold and others). */
+const pageMemory = createTtlCache<unknown>({ ttlMs: PROVIDER_MEMORY_TTL_MS, maxEntries: 800 });
+
+function rememberedPage<T>(key: string, load: () => Promise<T | null>): Promise<T | null> {
+  return remembered(pageMemory as TtlCache<T>, key, load);
+}
+
+async function searchBoard<T>(
+  url: string,
+  companyName: string,
+  toResults: (data: T) => InternshipSearchResult[],
+  cacheDaily = true,
+): Promise<InternshipSearchResult[]> {
+  const results = await remembered(boardMemory, `${companyName}|${url}`, async () => {
+    const data = await fetchJson<T>(url, cacheDaily);
+    const listings = data ? toResults(data) : [];
+    // An empty board is cheap to ask again, and may be a provider hiccup.
+    return listings.length > 0 ? listings : null;
+  });
+  return results ?? [];
+}
+
+function searchGreenhouseBoard(
   board: string,
   companyName: string,
 ): Promise<InternshipSearchResult[]> {
-  const data = await fetchJson<{ jobs?: GreenhouseJob[] }>(
+  return searchBoard<{ jobs?: GreenhouseJob[] }>(
     `https://boards-api.greenhouse.io/v1/boards/${board}/jobs?content=false`,
+    companyName,
+    (data) =>
+      (data.jobs ?? []).map((job) => ({
+        id: stableId('Greenhouse', job.id, job.title, board),
+        title: job.title,
+        company: companyName,
+        location: job.location?.name ?? 'Unknown',
+        description: stripHtml(job.departments?.map((department) => department.name).join(', ')),
+        applyUrl: job.absolute_url ?? `https://boards.greenhouse.io/${board}`,
+        postedAt: normalizePostingDate(job.first_published),
+        modality: inferModality(`${job.title} ${job.location?.name ?? ''}`, job.content ?? ''),
+        source: 'Greenhouse',
+      })),
   );
-  return (data?.jobs ?? []).map((job) => ({
-    id: stableId('Greenhouse', job.id, job.title, board),
-    title: job.title,
-    company: companyName,
-    location: job.location?.name ?? 'Unknown',
-    description: stripHtml(job.departments?.map((department) => department.name).join(', ')),
-    applyUrl: job.absolute_url ?? `https://boards.greenhouse.io/${board}`,
-    postedAt: normalizePostingDate(job.first_published),
-    modality: inferModality(`${job.title} ${job.location?.name ?? ''}`, job.content ?? ''),
-    source: 'Greenhouse',
-  }));
 }
 
-async function searchLeverBoard(
-  company: string,
-  companyName: string,
-): Promise<InternshipSearchResult[]> {
-  const data = await fetchJson<LeverJob[]>(`https://api.lever.co/v0/postings/${company}?mode=json`);
-  return (data ?? []).map((job) => ({
-    id: stableId('Lever', job.id ?? job.hostedUrl ?? job.text ?? '', job.text ?? '', company),
-    title: job.text ?? 'Internship',
-    company: companyName,
-    location: job.categories?.location ?? 'Unknown',
-    description: stripHtml(job.descriptionPlain),
-    applyUrl: job.hostedUrl ?? `https://jobs.lever.co/${company}`,
-    postedAt: normalizeUnixPostingDate(job.createdAt),
-    modality: inferModality(
-      `${job.text ?? ''} ${job.categories?.location ?? ''}`,
-      job.descriptionPlain ?? '',
-    ),
-    source: 'Lever',
-  }));
+function searchLeverBoard(company: string, companyName: string): Promise<InternshipSearchResult[]> {
+  return searchBoard<LeverJob[]>(
+    `https://api.lever.co/v0/postings/${company}?mode=json`,
+    companyName,
+    (data) =>
+      data.map((job) => ({
+        id: stableId('Lever', job.id ?? job.hostedUrl ?? job.text ?? '', job.text ?? '', company),
+        title: job.text ?? 'Internship',
+        company: companyName,
+        location: job.categories?.location ?? 'Unknown',
+        description: stripHtml(job.descriptionPlain),
+        applyUrl: job.hostedUrl ?? `https://jobs.lever.co/${company}`,
+        postedAt: normalizeUnixPostingDate(job.createdAt),
+        modality: inferModality(
+          `${job.text ?? ''} ${job.categories?.location ?? ''}`,
+          job.descriptionPlain ?? '',
+        ),
+        source: 'Lever',
+      })),
+  );
 }
 
-async function searchAshbyBoard(
-  company: string,
-  companyName: string,
-): Promise<InternshipSearchResult[]> {
-  const data = await fetchJson<{ jobs?: AshbyJob[] }>(
+function searchAshbyBoard(company: string, companyName: string): Promise<InternshipSearchResult[]> {
+  return searchBoard<{ jobs?: AshbyJob[] }>(
     `https://api.ashbyhq.com/posting-api/job-board/${company}`,
+    companyName,
+    (data) =>
+      (data.jobs ?? []).map((job) => ({
+        id: stableId('Ashby', job.id ?? job.jobUrl ?? job.title ?? '', job.title ?? '', company),
+        title: job.title ?? 'Internship',
+        company: companyName,
+        location: job.location ?? 'Unknown',
+        description: stripHtml(job.descriptionPlain),
+        applyUrl: job.jobUrl ?? `https://jobs.ashbyhq.com/${company}`,
+        postedAt: normalizePostingDate(job.publishedAt),
+        modality: inferModality(
+          `${job.title ?? ''} ${job.location ?? ''}`,
+          job.descriptionPlain ?? '',
+        ),
+        source: 'Ashby',
+      })),
     false,
   );
-  return (data?.jobs ?? []).map((job) => ({
-    id: stableId('Ashby', job.id ?? job.jobUrl ?? job.title ?? '', job.title ?? '', company),
-    title: job.title ?? 'Internship',
-    company: companyName,
-    location: job.location ?? 'Unknown',
-    description: stripHtml(job.descriptionPlain),
-    applyUrl: job.jobUrl ?? `https://jobs.ashbyhq.com/${company}`,
-    postedAt: normalizePostingDate(job.publishedAt),
-    modality: inferModality(`${job.title ?? ''} ${job.location ?? ''}`, job.descriptionPlain ?? ''),
-    source: 'Ashby',
-  }));
 }
 
 function isTemporarilyDisabledApplyUrl(url: string): boolean {
@@ -5586,7 +5745,9 @@ async function searchSmartRecruitersBoard(
       ),
   ]);
   const lists = await Promise.allSettled(
-    listUrls.map((url) => fetchJson<{ content?: SmartRecruitersPosting[] }>(url)),
+    listUrls.map((url) =>
+      rememberedPage(url, () => fetchJson<{ content?: SmartRecruitersPosting[] }>(url)),
+    ),
   );
   const postings = lists.flatMap((result) =>
     result.status === 'fulfilled' ? (result.value?.content ?? []) : [],
@@ -5606,7 +5767,7 @@ async function searchSmartRecruitersBoard(
           ? `https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(companyIdentifier)}/postings/${encodeURIComponent(id)}`
           : null);
       return detailUrl
-        ? fetchJson<SmartRecruitersPostingDetails>(detailUrl)
+        ? rememberedPage(detailUrl, () => fetchJson<SmartRecruitersPostingDetails>(detailUrl))
         : Promise.resolve(null);
     }),
   );
@@ -5647,9 +5808,8 @@ async function searchAmazonCompanyJobs(
         offset: '0',
         result_limit: '25',
       });
-      return fetchJson<{ jobs?: AmazonJob[] }>(
-        `https://www.amazon.jobs/en/search.json?${params.toString()}`,
-      );
+      const url = `https://www.amazon.jobs/en/search.json?${params.toString()}`;
+      return rememberedPage(url, () => fetchJson<{ jobs?: AmazonJob[] }>(url));
     });
   const settled = await Promise.allSettled(tasks);
   const jobs = settled.flatMap((result) =>
@@ -5685,21 +5845,64 @@ async function searchAmazonCompanyJobs(
   });
 }
 
-export function inferEmployerFromUrl(rawUrl: string): string | null {
+interface CompanyAddress {
+  /** Position in the directory: the first company listed wins. */
+  position: number;
+  name: string;
+  /** Path the link must start with; '/' for any. */
+  path: string;
+  /** Also matches subdomains of the host. */
+  subdomains: boolean;
+}
+
+/** Every host name in the company directory, so a link is looked up instead of compared with each. */
+const COMPANY_ADDRESSES = (() => {
+  const addresses = new Map<string, CompanyAddress[]>();
+  const add = (host: string, address: CompanyAddress) => {
+    const known = addresses.get(host);
+    if (known) known.push(address);
+    else addresses.set(host, [address]);
+  };
+  COMPANY_DIRECTORY.forEach(({ name, workday, domains }, position) => {
+    if (workday) {
+      add(workday.host.toLowerCase(), { position, name, path: '/', subdomains: false });
+    }
+    for (const domain of domains) {
+      const [host = '', ...pathParts] = domain.toLowerCase().split('/');
+      const path = `/${pathParts.filter(Boolean).join('/')}`;
+      add(host, { position, name, path, subdomains: true });
+    }
+  });
+  return addresses;
+})();
+
+function directoryCompanyAt(hostname: string, pathname: string): string | null {
+  let best: CompanyAddress | null = null;
+  const path = pathname.toLowerCase();
+  // "a.b.com", then "b.com", then "com".
+  for (let host = hostname; ; host = host.slice(host.indexOf('.') + 1)) {
+    for (const address of COMPANY_ADDRESSES.get(host) ?? []) {
+      if (
+        (address.subdomains || host === hostname) &&
+        (address.path === '/' || path.startsWith(address.path)) &&
+        (!best || address.position < best.position)
+      ) {
+        best = address;
+      }
+    }
+    if (!host.includes('.')) return best?.name ?? null;
+  }
+}
+
+/** Asked again for the same links by every company search, so the answer is kept. */
+export const inferEmployerFromUrl = memoizeString(inferEmployerFromUrlUncached);
+
+function inferEmployerFromUrlUncached(rawUrl: string): string | null {
   try {
     const url = new URL(rawUrl);
     const hostname = url.hostname.replace(/^www\./, '').toLowerCase();
-    const configuredCompany = COMPANY_DIRECTORY.find((entry) => {
-      if (entry.workday?.host.toLowerCase() === hostname) return true;
-      return entry.domains.some((domain) => {
-        const [domainHost = '', ...pathParts] = domain.toLowerCase().split('/');
-        const hostMatches = hostname === domainHost || hostname.endsWith(`.${domainHost}`);
-        if (!hostMatches) return false;
-        const domainPath = `/${pathParts.filter(Boolean).join('/')}`;
-        return domainPath === '/' || url.pathname.toLowerCase().startsWith(domainPath);
-      });
-    });
-    if (configuredCompany) return configuredCompany.name;
+    const configuredCompany = directoryCompanyAt(hostname, url.pathname);
+    if (configuredCompany) return configuredCompany;
 
     const workdayTenant = hostname.match(/^([a-z0-9_-]+)\.wd\d+\.myworkdayjobs\.com$/i)?.[1];
     const sharedBoardTenant =
@@ -5792,13 +5995,27 @@ function requestText(
   );
 }
 
+interface WorkdayRequest {
+  body?: unknown;
+  /** Asked only when the request is really sent. */
+  cookie: () => Promise<string | undefined>;
+  referer: string;
+}
+
 /** Workday JSON request: POST when `body` is given, GET otherwise. */
-async function workdayJson<T>(
-  url: string,
-  request: { body?: unknown; cookie?: string; referer?: string } = {},
-): Promise<T | null> {
-  const { cookie, referer } = request;
+function workdayJson<T>(url: string, request: WorkdayRequest): Promise<T | null> {
   const payload = request.body === undefined ? undefined : JSON.stringify(request.body);
+  return rememberedPage(`${url} ${payload ?? ''}`, () =>
+    sendWorkdayRequest<T>(url, payload, request),
+  );
+}
+
+async function sendWorkdayRequest<T>(
+  url: string,
+  payload: string | undefined,
+  { cookie: sessionCookie, referer }: WorkdayRequest,
+): Promise<T | null> {
+  const cookie = await sessionCookie();
   try {
     const response = await requestText(url, {
       ...(payload === undefined ? {} : { method: 'POST', body: payload }),
@@ -5812,7 +6029,7 @@ async function workdayJson<T>(
             }),
         'user-agent': 'Mozilla/5.0',
         ...(cookie ? { cookie } : {}),
-        ...(referer ? { referer } : {}),
+        referer,
       },
     });
     if (response.status < 200 || response.status >= 300) {
@@ -5887,10 +6104,16 @@ async function searchWorkdayCompanyJobs(
 
   const url = `https://${entry.workday.host}/wday/cxs/${entry.workday.tenant}/${entry.workday.site}/jobs`;
   const sessionUrl = `https://${entry.workday.host}/${entry.workday.site}`;
-  const session = await requestText(sessionUrl, {
-    headers: { accept: 'text/html', 'user-agent': 'Mozilla/5.0' },
-  }).catch(() => null);
-  const cookie = session ? cookieHeader(nodeSetCookieValues(session.headers)) : undefined;
+  let session: Promise<string | undefined> | undefined;
+  const cookie = () => {
+    session ??= requestText(sessionUrl, {
+      headers: { accept: 'text/html', 'user-agent': 'Mozilla/5.0' },
+    }).then(
+      (response) => cookieHeader(nodeSetCookieValues(response.headers)),
+      () => undefined,
+    );
+    return session;
+  };
   const pageCount = fullCompanyScan ? 4 : 2;
   const pageSize = 20;
   // Fetch page 1 of every variant in parallel; only fetch further pages when a
@@ -6093,10 +6316,12 @@ async function searchEightfoldCompanyJobs(
         url = `${eightfold.baseUrl}/api/apply/v2/jobs?${params.toString()}`;
       }
 
-      const data = await fetchJson<{
-        data?: { positions?: EightfoldJob[] };
-        positions?: EightfoldJob[];
-      }>(url, false);
+      const data = await rememberedPage(url, () =>
+        fetchJson<{
+          data?: { positions?: EightfoldJob[] };
+          positions?: EightfoldJob[];
+        }>(url, false),
+      );
       const pageJobs = data?.data?.positions ?? data?.positions ?? [];
       collected.push(...pageJobs);
       if (pageJobs.length < 10) break;
@@ -6289,18 +6514,60 @@ function isCuratedSource(source: string): source is CuratedSource {
   return (CURATED_SOURCES as string[]).includes(source);
 }
 
-function termIsPastCycle(term: string, now: number): boolean {
+/** The season and year a list's term names ("Summer 2027"), or null. */
+const termCycle = memoizeString((term: string): { season: string; year: number } | null => {
   const match = normalizeText(term).match(/\b(summer|fall|spring|winter)\s+(20\d{2})\b/);
-  if (!match?.[1] || !match[2]) return false;
-  return isPastSeasonCycle(match[1], Number(match[2]), now);
+  return match?.[1] && match[2] ? { season: match[1], year: Number(match[2]) } : null;
+}, 1000);
+
+function termIsPastCycle(term: string, now: number): boolean {
+  const cycle = termCycle(term);
+  return cycle ? isPastSeasonCycle(cycle.season, cycle.year, now) : false;
+}
+
+/** A listing with the facts every search asks of it, worked out once per copy of the list. */
+interface PreparedListing {
+  listing: CuratedListing;
+  terms: string[];
+  location: string;
+  modality: InternshipSearchResult['modality'];
+  roleText: RoleText;
+  result: InternshipSearchResult | null;
+}
+
+const preparedLists = new WeakMap<CuratedListing[], PreparedListing[]>();
+
+function preparedListings(listings: CuratedListing[]): PreparedListing[] {
+  let prepared = preparedLists.get(listings);
+  if (!prepared) {
+    prepared = listings.map((listing) => {
+      const location = listing.locations.join('; ') || 'See posting';
+      return {
+        listing,
+        terms: listing.terms.filter((term) => term && term !== 'N/A'),
+        location,
+        modality: listing.modality ?? inferModality(`${listing.title} ${location}`),
+        roleText: new RoleText(listing.title, listing.company, listing.category ?? ''),
+        result: null,
+      };
+    });
+    preparedLists.set(listings, prepared);
+  }
+  return prepared;
+}
+
+function preparedResult(source: CuratedSource, prepared: PreparedListing): InternshipSearchResult {
+  // A date still in the future reads as unknown, so it is looked at again next time.
+  if (!prepared.result || (!prepared.result.postedAt && prepared.listing.datePosted)) {
+    prepared.result = curatedListingToResult(source, prepared);
+  }
+  return prepared.result;
 }
 
 function curatedListingToResult(
   source: CuratedSource,
-  listing: CuratedListing,
+  { listing, terms, location, modality }: PreparedListing,
 ): InternshipSearchResult {
-  const location = listing.locations.join('; ') || 'See posting';
-  const terms = listing.terms.filter((term) => term && term !== 'N/A');
   const details = [
     terms.length > 0 ? `${terms.join(', ')} internship` : 'Internship',
     listing.category,
@@ -6314,7 +6581,7 @@ function curatedListingToResult(
     description: `${details.join(' · ')}.`,
     applyUrl: listing.url,
     postedAt: normalizeUnixPostingDate(listing.datePosted),
-    modality: listing.modality ?? inferModality(`${listing.title} ${location}`),
+    modality,
     source,
     ...(terms.length > 0 ? { terms } : {}),
   };
@@ -6337,12 +6604,12 @@ async function searchCuratedListings(
     recordFailure('error', 'raw.githubusercontent.com');
     return [];
   }
-  const { listings } = load;
   const now = Date.now();
   const focused = isFocusedRoleSearch(query);
+  const policy = { location: options.location, includeNonUs: options.includeNonUs };
   const matches: InternshipSearchResult[] = [];
-  for (const listing of listings) {
-    const terms = listing.terms.filter((term) => term && term !== 'N/A');
+  for (const prepared of preparedListings(load.listings)) {
+    const { terms } = prepared;
     if (terms.length > 0 && terms.every((term) => termIsPastCycle(term, now))) continue;
     if (options.season) {
       const seasonal = terms.filter((term) => /\b(summer|fall|spring|winter)\b/i.test(term));
@@ -6353,31 +6620,21 @@ async function searchCuratedListings(
         continue;
       }
     }
-    const result = curatedListingToResult(source, listing);
-    if (
-      !matchesSearchLocationPolicy(
-        result.location,
-        { location: options.location, includeNonUs: options.includeNonUs },
-        result.modality,
-      )
-    ) {
-      continue;
-    }
+    if (!matchesSearchLocationPolicy(prepared.location, policy, prepared.modality)) continue;
+    if (focused && !roleRelevance(prepared.roleText, query)) continue;
+    const result = preparedResult(source, prepared);
     if (options.company && !matchesCompanyResult(result, options.company)) continue;
-    if (
-      focused &&
-      !roleRelevanceForResult(
-        { title: result.title, company: result.company, description: listing.category ?? '' },
-        query,
-      )
-    ) {
-      continue;
-    }
     matches.push(result);
   }
-  return matches
-    .sort((a, b) => postingDateTimestamp(b.postedAt) - postingDateTimestamp(a.postedAt))
-    .slice(0, CURATED_RESULT_CAP);
+  return newestFirst(matches).slice(0, CURATED_RESULT_CAP);
+}
+
+/** Sorted by posting date, reading each date once. */
+function newestFirst(results: InternshipSearchResult[]): InternshipSearchResult[] {
+  return results
+    .map((result) => ({ result, posted: postingDateTimestamp(result.postedAt) }))
+    .sort((a, b) => b.posted - a.posted)
+    .map(({ result }) => result);
 }
 
 // ---------------------------------------------------------------------------
@@ -6643,6 +6900,18 @@ function passesListingFilters(result: InternshipSearchResult, options: SearchOpt
   return matchesCompanyResult(result, options.company);
 }
 
+/** Whether a listing is an internship with a real posting link. No search changes the answer. */
+const openPostings = new WeakMap<InternshipSearchResult, boolean>();
+
+function isOpenInternshipPosting(result: InternshipSearchResult): boolean {
+  let open = openPostings.get(result);
+  if (open === undefined) {
+    open = isInternshipFocused(result) && isActionablePosting(result);
+    openPostings.set(result, open);
+  }
+  return open;
+}
+
 /** Each raw listing that passes the search's filters, paired with its scored copy. */
 function scoreCandidates(
   raw: InternshipSearchResult[],
@@ -6665,6 +6934,8 @@ function scoreCandidates(
   }> = [];
   for (const result of raw) {
     if (!result.title || !result.company || !result.applyUrl) continue;
+    // Most of a company board is ordinary jobs: leave those out before anything else.
+    if (!isOpenInternshipPosting(result)) continue;
     let eligible = context.eligibility?.get(result);
     if (eligible === undefined) {
       eligible = passesListingFilters(result, options);
@@ -6694,12 +6965,7 @@ function scoreCandidates(
       ...(relevance ? { relevance } : {}),
       matchScore,
     };
-    if (
-      matchScore >= minScore &&
-      isInternshipFocused(candidate) &&
-      isActionablePosting(candidate) &&
-      !isStaleInternshipResult(candidate)
-    ) {
+    if (matchScore >= minScore && !isStaleInternshipResult(candidate)) {
       scored.push({ original: result, candidate });
     }
   }
@@ -7232,7 +7498,11 @@ export async function searchInternshipsDetailed(
 
 /** Exposed for regression tests. */
 export const __testing = {
-  clearSearchCache: () => searchCache.clear(),
+  clearSearchCache: () => {
+    searchCache.clear();
+    boardMemory.clear();
+    pageMemory.clear();
+  },
   /** How many times the pool was scored since the last reset (performance guard). */
   scoringPasses: () => scoringPasses,
   /** How many listings were run through the location and employer filters since the last reset. */
@@ -7249,6 +7519,7 @@ export const __testing = {
   mapSocialWebResult,
   webResultEmployer,
   isActionablePosting,
+  stripHtml,
   seasonSignalForResult,
   hasFullTimeCareerSignal,
   inferModality,

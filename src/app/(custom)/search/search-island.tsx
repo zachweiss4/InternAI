@@ -1,9 +1,17 @@
 'use client';
 
-import { motion, useReducedMotion } from 'framer-motion';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -266,20 +274,24 @@ function ScoreBadge({ score }: { score: number }) {
   );
 }
 
-function ResultCard({
+interface ResultActions {
+  onApply: (result: InternshipResult, target: { id: string; applyUrl: string }) => Promise<void>;
+  onSave: (result: InternshipResult) => Promise<void>;
+  onUnsave: (result: InternshipResult) => Promise<void>;
+}
+
+/** Memoized: a search can show hundreds of cards, and saving one must not redo the rest. */
+const ResultCard = memo(function ResultCard({
   result,
   isApplied,
   isSaved,
   onApply,
   onSave,
   onUnsave,
-}: {
+}: ResultActions & {
   result: InternshipResult;
   isApplied: boolean;
   isSaved: boolean;
-  onApply: (target: { id: string; applyUrl: string }) => Promise<void>;
-  onSave: () => Promise<void>;
-  onUnsave: () => Promise<void>;
 }) {
   const [applying, setApplying] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -301,7 +313,7 @@ function ResultCard({
   async function handleApply() {
     setApplying(true);
     try {
-      await onApply(appliedTarget(result, openedId));
+      await onApply(result, appliedTarget(result, openedId));
     } catch {
       toast.error('Could not mark this as applied. Please try again.');
     } finally {
@@ -312,7 +324,7 @@ function ResultCard({
   async function handleSave() {
     setSaving(true);
     try {
-      await onSave();
+      await onSave(result);
     } catch {
       toast.error('Could not save this internship. Please try again.');
     } finally {
@@ -323,7 +335,7 @@ function ResultCard({
   async function handleUnsave() {
     setSaving(true);
     try {
-      await onUnsave();
+      await onUnsave(result);
     } catch {
       toast.error('Could not remove this internship. Please try again.');
     } finally {
@@ -524,7 +536,69 @@ function ResultCard({
       </CardContent>
     </Card>
   );
-}
+});
+
+/** Enough to fill the window and what can be scrolled to while the rest is added. */
+const FIRST_CARDS = 20;
+
+/** Memoized: typing in the search form must not render the results again. */
+const ResultList = memo(function ResultList({
+  results: allResults,
+  applied,
+  savedJobIds,
+  ...actions
+}: ResultActions & {
+  results: InternshipResult[];
+  applied: ReadonlySet<string>;
+  savedJobIds: ReadonlySet<string>;
+}) {
+  const listRef = useRef<HTMLDivElement>(null);
+  // Show the first cards at once and add the rest right after, without blocking the page.
+  const results = useDeferredValue(allResults, allResults.slice(0, FIRST_CARDS));
+  const appliedIds = useMemo(
+    () => new Set(results.filter((result) => isGroupApplied(result, applied)).map(({ id }) => id)),
+    [results, applied],
+  );
+
+  // The list is mounted once per search. Its cards rise into place, the first ones
+  // one after another. Not a CSS animation: those replay when sorting moves a card.
+  useLayoutEffect(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const items = [...(listRef.current?.children ?? [])];
+    // Cards more than two screens below the window are out of reach in that time.
+    const farBelow = window.innerHeight * 3;
+    const end = items.findIndex((item) => item.getBoundingClientRect().top > farBelow);
+    for (const [index, item] of items.slice(0, end === -1 ? undefined : end).entries()) {
+      item.animate(
+        [
+          { opacity: 0, transform: 'translateY(18px)' },
+          { opacity: 1, transform: 'none' },
+        ],
+        {
+          duration: 420,
+          delay: Math.min(index * 40, 240),
+          easing: 'ease-out',
+          fill: 'backwards',
+        },
+      );
+    }
+  }, []);
+
+  return (
+    <div ref={listRef} className="grid gap-4">
+      {results.map((result) => (
+        <div key={result.id}>
+          <ResultCard
+            result={result}
+            isApplied={appliedIds.has(result.id)}
+            isSaved={isGroupMarked(result, savedJobIds)}
+            {...actions}
+          />
+        </div>
+      ))}
+    </div>
+  );
+});
 
 function SkeletonCard() {
   return (
@@ -553,7 +627,6 @@ function SkeletonCard() {
 }
 
 export function SearchIsland() {
-  const reduceMotion = useReducedMotion();
   const searchParams = useSearchParams();
   const [query, setQuery] = useState('');
   const [role, setRole] = useState('');
@@ -593,7 +666,8 @@ export function SearchIsland() {
   // Ids and posting links (see appliedKeys) of the jobs marked as applied.
   const [applied, setApplied] = useState<Set<string>>(new Set());
   const [savedJobIds, setSavedJobIds] = useState<Set<string>>(new Set());
-  const [savedIdByJobId, setSavedIdByJobId] = useState<Map<string, string>>(new Map());
+  // Only read when a job is unsaved, so it does not need to be state.
+  const savedIdByJobIdRef = useRef<Map<string, string>>(new Map());
   const sortedResults = useMemo(() => {
     if (!results) return results;
     return sortForDisplay(results, sort);
@@ -612,7 +686,7 @@ export function SearchIsland() {
         ]);
         if (savedData?.saved) {
           setSavedJobIds(new Set(savedData.saved.map((s) => s.jobId)));
-          setSavedIdByJobId(new Map(savedData.saved.map((s) => [s.jobId, s.id])));
+          savedIdByJobIdRef.current = new Map(savedData.saved.map((s) => [s.jobId, s.id]));
         }
         if (appliedData?.applications) {
           setApplied(new Set(appliedData.applications.flatMap(appliedKeys)));
@@ -766,6 +840,65 @@ export function SearchIsland() {
     e.preventDefault();
     handleSearch();
   }
+
+  const handleApply = useCallback<ResultActions['onApply']>(async (result, target) => {
+    await apiFetch('/api/applications', {
+      method: 'POST',
+      body: JSON.stringify({
+        jobId: target.id,
+        jobTitle: result.title,
+        company: result.company,
+        applyUrl: target.applyUrl,
+      }),
+      schema: ApplicationResponse,
+    });
+    setApplied(
+      (prev) => new Set([...prev, ...appliedKeys({ jobId: target.id, applyUrl: target.applyUrl })]),
+    );
+  }, []);
+
+  const handleSave = useCallback<ResultActions['onSave']>(async (result) => {
+    const saved = await apiFetch('/api/saved', {
+      method: 'POST',
+      body: JSON.stringify({
+        jobId: result.id,
+        jobData: {
+          title: result.title,
+          company: result.company,
+          location: result.location,
+          applyUrl: result.applyUrl,
+          salaryMin: result.salaryMin,
+          salaryMax: result.salaryMax,
+          salaryPeriod: result.salaryPeriod,
+          modality: result.modality,
+          description: result.description,
+          matchScore: result.matchScore,
+        },
+      }),
+      schema: SavedInternshipResponse,
+    });
+    setSavedJobIds((prev) => new Set([...prev, result.id]));
+    // Without its id, removing it again would do nothing until a reload.
+    savedIdByJobIdRef.current.set(result.id, saved.id);
+  }, []);
+
+  const handleUnsave = useCallback<ResultActions['onUnsave']>(async (result) => {
+    // A grouped card counts as saved when any of its locations was
+    // saved, so removing it removes every saved copy in the group.
+    const savedIds = savedIdByJobIdRef.current;
+    const jobIds = groupIds(result).filter((id) => savedIds.has(id));
+    if (jobIds.length === 0) return;
+    for (const jobId of jobIds) {
+      await apiFetch(`/api/saved/${savedIds.get(jobId)}`, {
+        method: 'DELETE',
+      });
+    }
+    setSavedJobIds((prev) => {
+      const next = new Set(prev);
+      for (const jobId of jobIds) next.delete(jobId);
+      return next;
+    });
+  }, []);
 
   return (
     <div className="space-y-8">
@@ -1121,81 +1254,16 @@ export function SearchIsland() {
           ) : (
             <>
               <Separator className="my-2" />
-              <div className="grid gap-4">
-                {sortedResults?.map((result, index) => (
-                  <motion.div
-                    key={result.id}
-                    initial={reduceMotion ? false : { opacity: 0, y: 18 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.42, delay: Math.min(index * 0.04, 0.24) }}
-                  >
-                    <ResultCard
-                      result={result}
-                      isApplied={isGroupApplied(result, applied)}
-                      isSaved={isGroupMarked(result, savedJobIds)}
-                      onApply={async (target) => {
-                        await apiFetch('/api/applications', {
-                          method: 'POST',
-                          body: JSON.stringify({
-                            jobId: target.id,
-                            jobTitle: result.title,
-                            company: result.company,
-                            applyUrl: target.applyUrl,
-                          }),
-                          schema: ApplicationResponse,
-                        });
-                        setApplied(
-                          (prev) =>
-                            new Set([
-                              ...prev,
-                              ...appliedKeys({ jobId: target.id, applyUrl: target.applyUrl }),
-                            ]),
-                        );
-                      }}
-                      onSave={async () => {
-                        const saved = await apiFetch('/api/saved', {
-                          method: 'POST',
-                          body: JSON.stringify({
-                            jobId: result.id,
-                            jobData: {
-                              title: result.title,
-                              company: result.company,
-                              location: result.location,
-                              applyUrl: result.applyUrl,
-                              salaryMin: result.salaryMin,
-                              salaryMax: result.salaryMax,
-                              salaryPeriod: result.salaryPeriod,
-                              modality: result.modality,
-                              description: result.description,
-                              matchScore: result.matchScore,
-                            },
-                          }),
-                          schema: SavedInternshipResponse,
-                        });
-                        setSavedJobIds((prev) => new Set([...prev, result.id]));
-                        // Without its id, removing it again would do nothing until a reload.
-                        setSavedIdByJobId((prev) => new Map(prev).set(result.id, saved.id));
-                      }}
-                      onUnsave={async () => {
-                        // A grouped card counts as saved when any of its locations was
-                        // saved, so removing it removes every saved copy in the group.
-                        const jobIds = groupIds(result).filter((id) => savedIdByJobId.has(id));
-                        if (jobIds.length === 0) return;
-                        for (const jobId of jobIds) {
-                          await apiFetch(`/api/saved/${savedIdByJobId.get(jobId)}`, {
-                            method: 'DELETE',
-                          });
-                        }
-                        setSavedJobIds((prev) => {
-                          const next = new Set(prev);
-                          for (const jobId of jobIds) next.delete(jobId);
-                          return next;
-                        });
-                      }}
-                    />
-                  </motion.div>
-                ))}
-              </div>
+              {sortedResults && (
+                <ResultList
+                  results={sortedResults}
+                  applied={applied}
+                  savedJobIds={savedJobIds}
+                  onApply={handleApply}
+                  onSave={handleSave}
+                  onUnsave={handleUnsave}
+                />
+              )}
               {sortedResults?.some(isFromSharedList) && (
                 <p className="text-xs text-[var(--editorial-muted)]">
                   Includes listings from{' '}
