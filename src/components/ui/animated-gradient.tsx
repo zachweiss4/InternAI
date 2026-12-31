@@ -5,6 +5,7 @@ import {
   WebGLErrorBoundary,
   WebGLFallback,
 } from '@/components/ui/animated-gradient-utils/webgl-error-boundary';
+import { startFrameLoop } from '@/lib/frame-loop';
 import { cn } from '@/lib/utils';
 
 type PatternShape = 'Checks' | 'Stripes' | 'Edge';
@@ -165,7 +166,6 @@ export function AnimatedGradient({
 }: AnimatedGradientProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const frameIdRef = useRef<number | undefined>(undefined);
   const startTimeRef = useRef(0);
   const [isMounted, setIsMounted] = useState(false);
   const [hasWebGLError, setHasWebGLError] = useState(false);
@@ -204,15 +204,19 @@ export function AnimatedGradient({
     const container = containerRef.current;
     if (!canvas || !container || !isMounted) return;
 
-    try {
+    startTimeRef.current = performance.now();
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const createRenderer = () => {
       const gl = canvas.getContext('webgl2', {
         premultipliedAlpha: true,
         alpha: true,
-        antialias: true,
+        // Two triangles that cover the whole canvas have no edges to smooth.
+        antialias: false,
       });
       if (!gl) {
         setHasWebGLError(true);
-        return;
+        return null;
       }
 
       const vertexShader = createShader(
@@ -229,7 +233,7 @@ export function AnimatedGradient({
         if (vertexShader) gl.deleteShader(vertexShader);
         if (fragmentShader) gl.deleteShader(fragmentShader);
         setHasWebGLError(true);
-        return;
+        return null;
       }
 
       const program = gl.createProgram();
@@ -237,7 +241,7 @@ export function AnimatedGradient({
         gl.deleteShader(vertexShader);
         gl.deleteShader(fragmentShader);
         setHasWebGLError(true);
-        return;
+        return null;
       }
       gl.attachShader(program, vertexShader);
       gl.attachShader(program, fragmentShader);
@@ -247,7 +251,7 @@ export function AnimatedGradient({
         gl.deleteShader(vertexShader);
         gl.deleteShader(fragmentShader);
         setHasWebGLError(true);
-        return;
+        return null;
       }
       // biome-ignore lint/correctness/useHookAtTopLevel: WebGL's useProgram is not a React hook.
       gl.useProgram(program);
@@ -258,7 +262,7 @@ export function AnimatedGradient({
         gl.deleteShader(vertexShader);
         gl.deleteShader(fragmentShader);
         setHasWebGLError(true);
-        return;
+        return null;
       }
       gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
       gl.bufferData(
@@ -274,6 +278,7 @@ export function AnimatedGradient({
         u_time: gl.getUniformLocation(program, 'u_time'),
         u_resolution: gl.getUniformLocation(program, 'u_resolution'),
         u_pixelRatio: gl.getUniformLocation(program, 'u_pixelRatio'),
+        u_drawnPixelSize: gl.getUniformLocation(program, 'u_drawnPixelSize'),
         u_scale: gl.getUniformLocation(program, 'u_scale'),
         u_rotation: gl.getUniformLocation(program, 'u_rotation'),
         u_color1: gl.getUniformLocation(program, 'u_color1'),
@@ -287,14 +292,17 @@ export function AnimatedGradient({
         u_swirl: gl.getUniformLocation(program, 'u_swirl'),
         u_swirlIterations: gl.getUniformLocation(program, 'u_swirlIterations'),
       };
-      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      // The pattern depends on the screen's pixel ratio, so the shader is still told
+      // the full-resolution size. Its shapes are soft, so it is drawn at one pixel
+      // per CSS pixel and scaled up, which is a quarter of the work on a 2x screen.
       const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+      const drawRatio = Math.min(pixelRatio, 1);
 
       const resize = () => {
         const width = Math.max(1, container.clientWidth);
         const height = Math.max(1, container.clientHeight);
-        canvas.width = Math.round(width * pixelRatio);
-        canvas.height = Math.round(height * pixelRatio);
+        canvas.width = Math.round(width * drawRatio);
+        canvas.height = Math.round(height * drawRatio);
         gl.viewport(0, 0, canvas.width, canvas.height);
       };
 
@@ -302,7 +310,13 @@ export function AnimatedGradient({
         const elapsed = (time - startTimeRef.current) / 1000;
         const speed = (params.speed / 100) * 5;
         gl.uniform1f(uniforms.u_time, elapsed * speed + params.offset * 0.01);
-        gl.uniform2f(uniforms.u_resolution, canvas.width, canvas.height);
+        const drawnPixelSize = pixelRatio / drawRatio;
+        gl.uniform1f(uniforms.u_drawnPixelSize, drawnPixelSize);
+        gl.uniform2f(
+          uniforms.u_resolution,
+          canvas.width * drawnPixelSize,
+          canvas.height * drawnPixelSize,
+        );
         gl.uniform1f(uniforms.u_pixelRatio, pixelRatio);
         gl.uniform1f(uniforms.u_scale, params.scale);
         gl.uniform1f(uniforms.u_rotation, (params.rotation * Math.PI) / 180);
@@ -321,26 +335,45 @@ export function AnimatedGradient({
         gl.uniform1f(uniforms.u_swirl, params.swirl / 100);
         gl.uniform1f(uniforms.u_swirlIterations, params.swirl === 0 ? 0 : params.swirlIterations);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
-        if (!reducedMotion) frameIdRef.current = requestAnimationFrame(draw);
       };
 
-      resize();
-      const resizeObserver = new ResizeObserver(resize);
-      resizeObserver.observe(container);
-      startTimeRef.current = performance.now();
-      frameIdRef.current = requestAnimationFrame(draw);
-
-      return () => {
-        if (frameIdRef.current !== undefined) cancelAnimationFrame(frameIdRef.current);
-        resizeObserver.disconnect();
+      const dispose = () => {
         gl.deleteProgram(program);
         gl.deleteShader(vertexShader);
         gl.deleteShader(fragmentShader);
         gl.deleteBuffer(positionBuffer);
       };
-    } catch {
-      setHasWebGLError(true);
-    }
+
+      return { resize, draw, dispose };
+    };
+
+    // undefined: not needed yet. null: WebGL2 is unavailable here.
+    let renderer: ReturnType<typeof createRenderer> | undefined;
+    let loop: ReturnType<typeof startFrameLoop> | undefined;
+
+    // The theme that does not use this gradient hides it with `display: none`, which
+    // reports a size of 0: the shader is then neither compiled nor drawn.
+    const resizeObserver = new ResizeObserver(() => {
+      loop?.stop();
+      if (container.clientWidth === 0 || container.clientHeight === 0) return;
+      try {
+        if (renderer === undefined) renderer = createRenderer();
+        if (!renderer) return;
+        renderer.resize();
+        // Both draw before this frame is painted: resizing has just cleared the canvas.
+        if (reducedMotion) renderer.draw(performance.now());
+        else loop = startFrameLoop(renderer.draw);
+      } catch {
+        setHasWebGLError(true);
+      }
+    });
+    resizeObserver.observe(container);
+
+    return () => {
+      loop?.stop();
+      resizeObserver.disconnect();
+      renderer?.dispose();
+    };
   }, [hasWebGLError, isMounted, params]);
 
   if (hasWebGLError) {
@@ -448,6 +481,7 @@ precision highp float;
 
 uniform float u_time;
 uniform float u_pixelRatio;
+uniform float u_drawnPixelSize;
 uniform vec2 u_resolution;
 uniform float u_scale;
 uniform float u_rotation;
@@ -502,7 +536,7 @@ vec4 blend_colors(vec4 c1, vec4 c2, vec4 c3, float mixer, float edgesWidth, floa
 }
 
 void main() {
-  vec2 uv = gl_FragCoord.xy / u_resolution.xy;
+  vec2 uv = gl_FragCoord.xy * u_drawnPixelSize / u_resolution.xy;
   float t = .5 * u_time;
   float noise_scale = .0005 + .006 * u_scale;
   uv -= .5;

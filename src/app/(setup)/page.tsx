@@ -1,6 +1,7 @@
 // @:user-owned - the InternAI home page, served at /.
 
 import type { Metadata } from 'next';
+import { preload } from 'react-dom';
 import { InternAICTA } from '@/app/(custom)/internai-cta';
 import { InternAIFAQ } from '@/app/(custom)/internai-faq';
 import { InternAIFeatures } from '@/app/(custom)/internai-features';
@@ -28,7 +29,19 @@ export const metadata: Metadata = {
   },
 };
 
+const FONTS = [
+  '/fonts/space-grotesk-latin.woff2',
+  '/fonts/cormorant-garamond-latin.woff2',
+  '/fonts/cormorant-garamond-italic-latin.woff2',
+];
+
 export default function HomePage() {
+  // Without this the fonts are only requested after the stylesheet has loaded, and the
+  // large headline moves when its font arrives.
+  for (const font of FONTS) {
+    preload(font, { as: 'font', type: 'font/woff2', crossOrigin: 'anonymous' });
+  }
+
   return (
     <main className="editorial-home">
       <InternAIThemeAtmosphere />

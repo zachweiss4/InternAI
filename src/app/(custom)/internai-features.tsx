@@ -2,7 +2,6 @@
 
 // @:user-owned
 
-import { motion, useReducedMotion } from 'framer-motion';
 import {
   BellRing,
   FileCheck2,
@@ -12,6 +11,7 @@ import {
   SearchCheck,
   Waypoints,
 } from 'lucide-react';
+import { Reveal } from '@/components/custom/reveal';
 
 interface Feature {
   number: string;
@@ -91,16 +91,14 @@ const FEATURES: Feature[] = [
 ];
 
 export function InternAIFeatures() {
-  const reduceMotion = useReducedMotion();
-
   return (
     <section id="features" className="px-gutter py-section-lg">
       <div className="editorial-page">
-        <motion.header
-          initial={reduceMotion ? false : { opacity: 0, y: 24 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true, amount: 0.3 }}
-          transition={{ duration: 0.6, ease: [0.16, 1, 0.3, 1] }}
+        <Reveal
+          as="header"
+          from="translateY(24px)"
+          amount={0.3}
+          duration={0.6}
           className="mb-10 grid gap-6 border-b border-[var(--editorial-line)] pb-9 lg:grid-cols-[minmax(0,0.82fr)_minmax(18rem,0.38fr)] lg:items-end"
         >
           <div>
@@ -113,18 +111,19 @@ export function InternAIFeatures() {
             Built to reduce the fragmented tabs, stale links, repeated searches, and forgotten
             deadlines that make internship hunting feel like a second job.
           </p>
-        </motion.header>
+        </Reveal>
 
         <div className="grid gap-5 lg:grid-cols-12 lg:gap-6">
           {FEATURES.map((feature, index) => {
             const Icon = feature.icon;
             return (
-              <motion.article
+              <Reveal
+                as="article"
                 key={feature.title}
-                initial={reduceMotion ? false : { opacity: 0, y: 28 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true, amount: 0.18 }}
-                transition={{ duration: 0.6, delay: (index % 2) * 0.08, ease: [0.16, 1, 0.3, 1] }}
+                from="translateY(28px)"
+                amount={0.18}
+                duration={0.6}
+                delay={(index % 2) * 0.08}
                 className={`editorial-feature-card group relative flex min-h-[20rem] flex-col justify-between overflow-hidden rounded-[16px] border border-[var(--editorial-line)] p-6 sm:p-8 ${
                   feature.tone === 'ink'
                     ? 'feature-tone-ink bg-[var(--editorial-ink)] text-[var(--editorial-paper)]'
@@ -162,7 +161,7 @@ export function InternAIFeatures() {
                   <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" />
                   {feature.detail}
                 </div>
-              </motion.article>
+              </Reveal>
             );
           })}
         </div>
