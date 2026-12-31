@@ -6,7 +6,25 @@ import * as React from 'react';
 
 import { cn } from '@/lib/utils';
 
-const Select = SelectPrimitive.Root;
+/**
+ * Inside a form, Radix mirrors the menu in a hidden native select and reports
+ * that select's changes as choices. When the value is set while the menu is
+ * still adding its options, the native select reads '' and Radix would clear the
+ * value. No item can have the value '', so '' is never something a person chose.
+ */
+function Select({
+  onValueChange,
+  ...props
+}: React.ComponentPropsWithoutRef<typeof SelectPrimitive.Root>) {
+  return (
+    <SelectPrimitive.Root
+      onValueChange={(value) => {
+        if (value !== '') onValueChange?.(value);
+      }}
+      {...props}
+    />
+  );
+}
 
 const SelectGroup = SelectPrimitive.Group;
 
