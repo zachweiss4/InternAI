@@ -900,6 +900,12 @@ export function SearchIsland() {
     });
   }, []);
 
+  // A link can name a place that the menu doesn't list, such as an alert's own location.
+  const locationOptions =
+    !location || LOCATION_FILTERS.includes(location)
+      ? LOCATION_FILTERS
+      : [location, ...LOCATION_FILTERS];
+
   return (
     <div className="space-y-8">
       {/* Search form */}
@@ -977,7 +983,7 @@ export function SearchIsland() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value={ANY_FILTER}>Any U.S. location</SelectItem>
-              {LOCATION_FILTERS.map((option) => (
+              {locationOptions.map((option) => (
                 <SelectItem key={option} value={option}>
                   {option === WORLDWIDE_LOCATION_FILTER
                     ? 'Worldwide (include outside U.S.)'
