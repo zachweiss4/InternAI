@@ -1610,6 +1610,45 @@ function segmentCodes(segment: string): string[] {
 const US_FULL_STATE_NAMES = Object.keys(US_STATE_ALIASES).concat(['puerto rico', 'washington d c']);
 
 /**
+ * A list of place names that can be asked "is any of these in this text?" by
+ * looking up each run of words, instead of searching the text for every name.
+ */
+function placeIndex(names: string[]) {
+  const byName = new Map(names.map((name) => [normalizeLocationText(name), name]));
+  byName.delete('');
+  const longest = Math.max(...[...byName.keys()].map((name) => name.split(' ').length));
+  const found = (normalizedText: string, stopAtFirst: boolean): Set<string> => {
+    const words = normalizedText.split(' ');
+    const matches = new Set<string>();
+    for (let start = 0; start < words.length; start += 1) {
+      let run = '';
+      for (let end = start; end < words.length && end < start + longest; end += 1) {
+        run = run ? `${run} ${words[end]}` : (words[end] ?? '');
+        const name = byName.get(run);
+        if (name === undefined) continue;
+        matches.add(name);
+        if (stopAtFirst) return matches;
+      }
+    }
+    return matches;
+  };
+  return {
+    appearsIn: (normalizedText: string) => found(normalizedText, true).size > 0,
+    /** The names in the text, in the order of the list. */
+    namesIn: (normalizedText: string) => {
+      const matches = found(normalizedText, false);
+      return matches.size > 0 ? names.filter((name) => matches.has(name)) : [];
+    },
+  };
+}
+
+const US_COUNTRY_INDEX = placeIndex(US_COUNTRY_ALIASES);
+const US_STATE_NAME_INDEX = placeIndex(US_FULL_STATE_NAMES);
+const NON_US_COUNTRY_INDEX = placeIndex(NON_US_COUNTRY_MARKERS);
+const FOREIGN_CITY_INDEX = placeIndex(FOREIGN_CITY_MARKERS);
+const US_CITY_INDEX = placeIndex([...Object.keys(US_CITY_STATES), ...US_CITY_LOCATION_FILTERS]);
+
+/**
  * Classify one location segment ("Austin, TX", "Remote - Canada",
  * "Toronto, ON, Canada").  Signals are tiered so that an explicit country
  * outranks a bare city ("Boston, United Kingdom" is foreign), while a U.S.
@@ -1625,9 +1664,9 @@ export function classifyLocationSegment(rawSegment: string): LocationClass {
   let usLevel = 0;
   let foreignLevel = 0;
 
-  if (US_COUNTRY_ALIASES.some((alias) => containsLocationAlias(normalized, alias))) usLevel = 3;
+  if (US_COUNTRY_INDEX.appearsIn(normalized)) usLevel = 3;
 
-  const stateNames = US_FULL_STATE_NAMES.filter((name) => containsLocationAlias(normalized, name));
+  const stateNames = US_STATE_NAME_INDEX.namesIn(normalized);
   if (stateNames.length > 0) usLevel = Math.max(usLevel, 3);
   // Remove state names before looking for countries ("New Mexico" is not Mexico).
   const withoutStates = stateNames.reduce(
@@ -1635,12 +1674,11 @@ export function classifyLocationSegment(rawSegment: string): LocationClass {
     normalized,
   );
 
-  if (NON_US_COUNTRY_MARKERS.some((country) => containsLocationAlias(withoutStates, country))) {
+  // Removing a name leaves extra spaces behind.
+  if (NON_US_COUNTRY_INDEX.appearsIn(withoutStates.replace(/\s+/g, ' ').trim())) {
     foreignLevel = 3;
   }
-  const hasForeignCity = FOREIGN_CITY_MARKERS.some((city) =>
-    containsLocationAlias(normalized, city),
-  );
+  const hasForeignCity = FOREIGN_CITY_INDEX.appearsIn(normalized);
   if (hasForeignCity) foreignLevel = Math.max(foreignLevel, 1);
 
   for (const code of segmentCodes(segment)) {
@@ -1658,12 +1696,7 @@ export function classifyLocationSegment(rawSegment: string): LocationClass {
     }
   }
 
-  if (Object.keys(US_CITY_STATES).some((city) => containsLocationAlias(normalized, city))) {
-    usLevel = Math.max(usLevel, 1);
-  }
-  if (US_CITY_LOCATION_FILTERS.some((city) => containsLocationAlias(normalized, city))) {
-    usLevel = Math.max(usLevel, 1);
-  }
+  if (US_CITY_INDEX.appearsIn(normalized)) usLevel = Math.max(usLevel, 1);
 
   if (usLevel === 0 && foreignLevel === 0) return 'unknown';
   if (usLevel >= foreignLevel) return 'us';
