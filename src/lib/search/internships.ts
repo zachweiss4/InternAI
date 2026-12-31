@@ -3505,32 +3505,35 @@ function companyEntryMatchesName(entry: CompanyDirectoryEntry, company: string):
   });
 }
 
-function resultMatchesCompanyEntry(
-  result: Omit<InternshipSearchResult, 'matchScore'>,
-  entry: CompanyDirectoryEntry,
-): boolean {
-  const inferredEmployer = inferEmployerFromUrl(result.applyUrl);
-  if (inferredEmployer && companyEntryMatchesName(entry, inferredEmployer)) return true;
-
-  const haystack = normalizeText(
-    `${result.company} ${result.title} ${result.description ?? ''} ${result.applyUrl}`,
-  );
-  return companyNames(entry).some((name) => includesNormalizedTerm(haystack, name));
-}
+/** What a typed company name stands for, worked out once per name. */
+const companyFilterFor = memoizeString((company: string) => {
+  const entries = selectedCompanyEntries(company);
+  return {
+    entries,
+    /** The typed name and every name of the directory companies it selects. */
+    names: [normalizeText(company), ...entries.flatMap(companyNames)],
+    matchesEmployer: memoizeString((employer) =>
+      entries.some((entry) => companyEntryMatchesName(entry, employer)),
+    ),
+  };
+}, 50);
 
 export function matchesCompanyResult(
   result: Omit<InternshipSearchResult, 'matchScore'>,
   company?: string | null,
 ): boolean {
   if (!company?.trim()) return true;
-  const selectedEntries = selectedCompanyEntries(company);
-  if (selectedEntries.some((entry) => resultMatchesCompanyEntry(result, entry))) return true;
-
-  const normalizedCompany = normalizeText(company);
-  const haystack = normalizeText(
-    `${result.company} ${result.title} ${result.description ?? ''} ${result.applyUrl}`,
+  const { entries, names, matchesEmployer } = companyFilterFor(company);
+  if (entries.length > 0) {
+    const employer = inferEmployerFromUrl(result.applyUrl);
+    if (employer && matchesEmployer(employer)) return true;
+  }
+  return containsAnyNormalizedTerm(
+    normalizeForMatch(
+      `${result.company} ${result.title} ${result.description ?? ''} ${result.applyUrl}`,
+    ),
+    names,
   );
-  return includesNormalizedTerm(haystack, normalizedCompany);
 }
 
 function usesTemporarilyDisabledHost(result: Omit<InternshipSearchResult, 'matchScore'>): boolean {
@@ -5811,21 +5814,64 @@ async function searchAmazonCompanyJobs(
   });
 }
 
-export function inferEmployerFromUrl(rawUrl: string): string | null {
+interface CompanyAddress {
+  /** Position in the directory: the first company listed wins. */
+  position: number;
+  name: string;
+  /** Path the link must start with; '/' for any. */
+  path: string;
+  /** Also matches subdomains of the host. */
+  subdomains: boolean;
+}
+
+/** Every host name in the company directory, so a link is looked up instead of compared with each. */
+const COMPANY_ADDRESSES = (() => {
+  const addresses = new Map<string, CompanyAddress[]>();
+  const add = (host: string, address: CompanyAddress) => {
+    const known = addresses.get(host);
+    if (known) known.push(address);
+    else addresses.set(host, [address]);
+  };
+  COMPANY_DIRECTORY.forEach(({ name, workday, domains }, position) => {
+    if (workday) {
+      add(workday.host.toLowerCase(), { position, name, path: '/', subdomains: false });
+    }
+    for (const domain of domains) {
+      const [host = '', ...pathParts] = domain.toLowerCase().split('/');
+      const path = `/${pathParts.filter(Boolean).join('/')}`;
+      add(host, { position, name, path, subdomains: true });
+    }
+  });
+  return addresses;
+})();
+
+function directoryCompanyAt(hostname: string, pathname: string): string | null {
+  let best: CompanyAddress | null = null;
+  const path = pathname.toLowerCase();
+  // "a.b.com", then "b.com", then "com".
+  for (let host = hostname; ; host = host.slice(host.indexOf('.') + 1)) {
+    for (const address of COMPANY_ADDRESSES.get(host) ?? []) {
+      if (
+        (address.subdomains || host === hostname) &&
+        (address.path === '/' || path.startsWith(address.path)) &&
+        (!best || address.position < best.position)
+      ) {
+        best = address;
+      }
+    }
+    if (!host.includes('.')) return best?.name ?? null;
+  }
+}
+
+/** Asked again for the same links by every company search, so the answer is kept. */
+export const inferEmployerFromUrl = memoizeString(inferEmployerFromUrlUncached);
+
+function inferEmployerFromUrlUncached(rawUrl: string): string | null {
   try {
     const url = new URL(rawUrl);
     const hostname = url.hostname.replace(/^www\./, '').toLowerCase();
-    const configuredCompany = COMPANY_DIRECTORY.find((entry) => {
-      if (entry.workday?.host.toLowerCase() === hostname) return true;
-      return entry.domains.some((domain) => {
-        const [domainHost = '', ...pathParts] = domain.toLowerCase().split('/');
-        const hostMatches = hostname === domainHost || hostname.endsWith(`.${domainHost}`);
-        if (!hostMatches) return false;
-        const domainPath = `/${pathParts.filter(Boolean).join('/')}`;
-        return domainPath === '/' || url.pathname.toLowerCase().startsWith(domainPath);
-      });
-    });
-    if (configuredCompany) return configuredCompany.name;
+    const configuredCompany = directoryCompanyAt(hostname, url.pathname);
+    if (configuredCompany) return configuredCompany;
 
     const workdayTenant = hostname.match(/^([a-z0-9_-]+)\.wd\d+\.myworkdayjobs\.com$/i)?.[1];
     const sharedBoardTenant =
