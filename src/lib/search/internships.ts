@@ -1142,7 +1142,7 @@ const SUMMARY_LENGTH = 500;
 const SUMMARY_SOURCE_LENGTH = 1500;
 
 /** The first 500 characters of a description, as plain text. */
-export function stripHtml(input?: string | null): string | undefined {
+function stripHtml(input?: string | null): string | undefined {
   if (!input) return undefined;
   if (input.length > SUMMARY_SOURCE_LENGTH) {
     let start = input.slice(0, SUMMARY_SOURCE_LENGTH);
@@ -4766,7 +4766,9 @@ async function searchBoard<T>(
 ): Promise<InternshipSearchResult[]> {
   const results = await remembered(boardMemory, `${companyName}|${url}`, async () => {
     const data = await fetchJson<T>(url, cacheDaily);
-    return data ? toResults(data) : null;
+    const listings = data ? toResults(data) : [];
+    // An empty board is cheap to ask again, and may be a provider hiccup.
+    return listings.length > 0 ? listings : null;
   });
   return results ?? [];
 }
@@ -7517,6 +7519,7 @@ export const __testing = {
   mapSocialWebResult,
   webResultEmployer,
   isActionablePosting,
+  stripHtml,
   seasonSignalForResult,
   hasFullTimeCareerSignal,
   inferModality,

@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { formatSalary, parseSalaryText } from '@/lib/search/salary';
-import { containsTerm, correctRoleSpelling } from '@/lib/search/text-match';
+import {
+  containsAnyNormalizedTerm,
+  containsNormalizedTerm,
+  containsTerm,
+  correctRoleSpelling,
+  normalizeForMatch,
+  normalizeText,
+} from '@/lib/search/text-match';
 
 describe('salary parsing', () => {
   it('reads explicit pay with its period', () => {
@@ -44,6 +51,33 @@ describe('term matching', () => {
     expect(containsTerm('Metadata engineer', 'meta')).toBe(false);
     expect(containsTerm('Data Analysts', 'data analyst')).toBe(true);
     expect(containsTerm('C++ developer', 'c++')).toBe(true);
+  });
+
+  it('finds any word of a list exactly when one of them matches on its own', () => {
+    const terms = ['software engineer', 'swe', 'c++', 'tax', '', 'analyst'];
+    const titles = [
+      'Software Engineering Intern',
+      'Sweden Office Intern',
+      'C++ Developer',
+      'Taxidermy Intern',
+      'Tax Analysts, Summer 2027',
+      'Pre-tax planning',
+      '',
+    ];
+    for (const title of titles) {
+      const text = normalizeForMatch(title);
+      expect(containsAnyNormalizedTerm(text, terms), title).toBe(
+        terms.some((term) => containsNormalizedTerm(text, term)),
+      );
+    }
+    expect(containsAnyNormalizedTerm('anything', [])).toBe(false);
+  });
+
+  it('folds accents, separators and spaces', () => {
+    expect(normalizeText('  Développeur\u00a0/ Ingénieur (Été)  ')).toBe(
+      'developpeur ingenieur ete',
+    );
+    expect(normalizeForMatch('Front-End — U.S. Intern.')).toBe('front end u.s intern');
   });
 
   it('corrects conservatively', () => {
