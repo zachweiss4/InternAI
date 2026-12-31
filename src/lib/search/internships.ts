@@ -2567,12 +2567,12 @@ function fallbackRoleTerms(query: string): string[] {
   );
 }
 
-export function roleMatchTermsFor(query: string): string[] {
+export const roleMatchTermsFor = memoizeString((query: string): string[] => {
   const intent = roleIntentForQuery(query);
   if (intent) return intent.matchTerms;
   if (isGenericInternshipQuery(query)) return [];
   return fallbackRoleTerms(query);
-}
+}, 500);
 
 /** Human-readable fields recognized in a query (for UI/diagnostics). */
 export function recognizedRoleFields(query: string): string[] {
@@ -3336,6 +3336,7 @@ function isThirdPartyBoardResult(result: Omit<InternshipSearchResult, 'matchScor
   return Boolean(host && hostMatches(host, THIRD_PARTY_BOARD_HOSTS));
 }
 
+/** Match score of a listing that isOpenInternshipPosting has already accepted. */
 function scoreResult(
   result: Omit<InternshipSearchResult, 'matchScore'>,
   queryTerms: string[],
@@ -3359,10 +3360,7 @@ function scoreResult(
   if (isCompanyCareerResult(result)) score += 14;
   if (isThirdPartyBoardResult(result)) score -= 8;
 
-  const hasInternship = hasExplicitInternshipListingSignal(result);
-  const hasStrongInternship = hasStrongInternshipSignal(haystack);
-  if (hasStrongInternship) score += 30;
-  else if (hasInternship) score += 18;
+  score += hasStrongInternshipSignal(haystack) ? 30 : 18;
   if (/\bintern(ship)?\b/i.test(result.title)) score += 18;
 
   const matchedTerms = queryTerms.filter((term) => includesNormalizedTerm(haystack, term));
@@ -3427,8 +3425,6 @@ function scoreResult(
   if (!hasStrongInternshipSignal(title) && includesAnyNormalizedTerm(title, NON_INTERNSHIP_TERMS)) {
     score -= 34;
   }
-  if (!hasInternship) score -= 28;
-  if (hasFullTimeCareerSignal(result)) score -= 50;
   if (
     (result.source === 'Web Search' || result.source === 'Social Web') &&
     titleMatches.length === 0
@@ -6869,6 +6865,18 @@ function passesListingFilters(result: InternshipSearchResult, options: SearchOpt
   return matchesCompanyResult(result, options.company);
 }
 
+/** Whether a listing is an internship with a real posting link. No search changes the answer. */
+const openPostings = new WeakMap<InternshipSearchResult, boolean>();
+
+function isOpenInternshipPosting(result: InternshipSearchResult): boolean {
+  let open = openPostings.get(result);
+  if (open === undefined) {
+    open = isInternshipFocused(result) && isActionablePosting(result);
+    openPostings.set(result, open);
+  }
+  return open;
+}
+
 /** Each raw listing that passes the search's filters, paired with its scored copy. */
 function scoreCandidates(
   raw: InternshipSearchResult[],
@@ -6891,6 +6899,8 @@ function scoreCandidates(
   }> = [];
   for (const result of raw) {
     if (!result.title || !result.company || !result.applyUrl) continue;
+    // Most of a company board is ordinary jobs: leave those out before anything else.
+    if (!isOpenInternshipPosting(result)) continue;
     let eligible = context.eligibility?.get(result);
     if (eligible === undefined) {
       eligible = passesListingFilters(result, options);
@@ -6920,12 +6930,7 @@ function scoreCandidates(
       ...(relevance ? { relevance } : {}),
       matchScore,
     };
-    if (
-      matchScore >= minScore &&
-      isInternshipFocused(candidate) &&
-      isActionablePosting(candidate) &&
-      !isStaleInternshipResult(candidate)
-    ) {
+    if (matchScore >= minScore && !isStaleInternshipResult(candidate)) {
       scored.push({ original: result, candidate });
     }
   }
